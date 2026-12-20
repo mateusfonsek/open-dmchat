@@ -112,7 +112,10 @@ pub struct HttpGraphApi {
 impl HttpGraphApi {
     pub fn new(base_url: impl Into<String>) -> Self {
         Self {
-            http: reqwest::Client::new(),
+            http: reqwest::Client::builder()
+                .timeout(std::time::Duration::from_secs(30))
+                .build()
+                .expect("Graph HTTP client"),
             base_url: base_url.into().trim_end_matches('/').to_owned(),
         }
     }
@@ -154,8 +157,10 @@ impl GraphApi for HttpGraphApi {
         let mut builder = self
             .http
             .request(method, format!("{}{}", self.base_url, request.path))
-            .bearer_auth(&request.access_token)
             .query(&request.query);
+        if !request.access_token.is_empty() {
+            builder = builder.bearer_auth(&request.access_token);
+        }
         if let Some(body) = &request.body {
             builder = builder.json(body);
         }

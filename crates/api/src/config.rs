@@ -33,18 +33,54 @@ pub struct WebhookConfig {
     pub verify_token: Secret,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
+pub struct LoginConfig {
+    pub app_id: String,
+    pub config_id: String,
+    pub callback: String,
+    pub secure: bool,
+    pub key: dmchat_db::token::TokenKey,
+}
+
+impl LoginConfig {
+    fn from_env() -> Result<Self> {
+        let origin = url::Url::parse(&required("PUBLIC_URL")?)?;
+        let secure = optional("COOKIE_SECURE")
+            .unwrap_or_else(|| "true".into())
+            .parse::<bool>()?;
+        let local = matches!(origin.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
+        anyhow::ensure!(
+            (secure && origin.scheme() == "https")
+                || (!secure && origin.scheme() == "http" && local),
+            "Use HTTPS with Secure cookies or local HTTP with COOKIE_SECURE=false"
+        );
+        let mut key = [0; 32];
+        hex::decode_to_slice(required("TOKEN_ENCRYPTION_KEY")?, &mut key)
+            .context("TOKEN_ENCRYPTION_KEY requires 32 hex-encoded bytes")?;
+        Ok(Self {
+            app_id: required("META_APP_ID")?,
+            config_id: required("META_LOGIN_CONFIG_ID")?,
+            callback: origin.join("/api/auth/callback")?.into(),
+            secure,
+            key: dmchat_db::token::TokenKey::new(key),
+        })
+    }
+}
+
+#[derive(Clone)]
 pub struct ApiConfig {
     /// `DATABASE_URL`.
     pub database_url: Secret,
     /// `API_BIND_ADDR`, default `0.0.0.0:8080`.
     pub bind_addr: SocketAddr,
     pub webhook: WebhookConfig,
+    pub login: LoginConfig,
 }
 
 impl ApiConfig {
     pub fn from_env() -> Result<Self> {
         Ok(Self {
+            login: LoginConfig::from_env()?,
             database_url: Secret::new(required("DATABASE_URL")?),
             bind_addr: optional("API_BIND_ADDR")
                 .unwrap_or_else(|| "0.0.0.0:8080".to_owned())

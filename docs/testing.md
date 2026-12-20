@@ -84,10 +84,30 @@ matching) are unit-tested inside those crates, without a database.
 
 ```sh
 docker compose up -d
-export DATABASE_URL=postgres://dmchat:dmchat@localhost:5432/dmchat
+export DATABASE_URL=postgres://dmchat_app:dmchat@localhost:5432/dmchat
 cargo test --workspace
 ```
 
 The `jobs` crate has its own queue tests in `crates/jobs/tests/` (claiming,
 `SKIP LOCKED`, leases and claim tokens, retries, periodic budget reset,
 partition order under concurrent enqueues, advisory locks).
+
+## Sign-in and Account scope
+
+`app.sign_in("portfolio", &["101", "102"]).await` scripts Graph, visits
+the start and callback routes, and returns a cookie for
+`app.with_cookie("GET", "/api/accounts", &cookie).await`. Use
+`app.start_sign_in()` for custom callback and failure scenarios.
+
+For Account data, check session membership before calling
+`dmchat_db::account::begin(pool, id)`. This sets `app.account_id` for one
+transaction. Use an explicit Account predicate as well. The queue claims
+across Accounts in its own transaction. System handlers can call
+`dmchat_jobs::enqueue_for_account(conn, account_id, job, now)` inside their
+transaction to schedule Account work and retain the parent claim. Webhook routing and sign-in
+reconciliation have separate system scopes. Raw deliveries, sessions and
+Business connections are system data.
+
+Run `npm ci`, `npm run lint`, `npm run typecheck`, `npm test` and
+`npm run build` in `web/`. Cargo tests regenerate the Account type in
+`web/src/generated/`.

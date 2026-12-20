@@ -14,13 +14,27 @@ pub static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
 
 /// Opens a connection pool.
 pub async fn connect(database_url: &str) -> sqlx::Result<PgPool> {
-    PgPoolOptions::new()
+    let pool = PgPoolOptions::new()
         .max_connections(10)
         .connect(database_url)
-        .await
+        .await?;
+    let bypass: bool = sqlx::query_scalar(
+        "SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname=current_user",
+    )
+    .fetch_one(&pool)
+    .await?;
+    if bypass {
+        return Err(sqlx::Error::Protocol(
+            "DATABASE_URL must use a role without SUPERUSER or BYPASSRLS".into(),
+        ));
+    }
+    Ok(pool)
 }
 
 /// Applies pending migrations.
 pub async fn migrate(pool: &PgPool) -> Result<(), sqlx::migrate::MigrateError> {
     MIGRATOR.run(pool).await
 }
+
+pub mod session;
+pub mod token;

@@ -6,5 +6,6 @@
 //!   through, and its HTTP implementation. Tests replace it with a fake.
 
 pub mod graph;
+pub mod login;
 pub mod signature;
 pub mod webhook;

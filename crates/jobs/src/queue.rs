@@ -1,6 +1,6 @@
 use chrono::{DateTime, Duration, Utc};
 use serde_json::Value;
-use sqlx::{FromRow, PgExecutor, PgPool, Postgres, Transaction};
+use sqlx::{Connection, FromRow, PgConnection, PgExecutor, PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 /// Attempts before a job is marked failed.
@@ -158,6 +158,31 @@ pub async fn enqueue(
     .await
 }
 
+/// System handlers can fan out to an Account inside their existing transaction.
+/// Limit visibility to the destination during enqueue, then restore system
+/// scope before completing the parent claim. Errors roll back the savepoint.
+pub async fn enqueue_for_account(
+    conn: &mut PgConnection,
+    account_id: Uuid,
+    job: NewJob,
+    now: DateTime<Utc>,
+) -> sqlx::Result<i64> {
+    let mut tx = conn.begin().await?;
+    sqlx::query(
+        "SELECT set_config('app.account_id',$1,true)
+                 WHERE nullif(current_setting('app.account_id',true),'') IS NULL",
+    )
+    .bind(account_id.to_string())
+    .fetch_one(&mut *tx)
+    .await?;
+    let id = enqueue(&mut tx, job.account(account_id), now).await?;
+    sqlx::query("SET LOCAL app.account_id = ''")
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(id)
+}
+
 /// Inserts a system job of `kind`, due at `run_at`, unless one is already
 /// pending or running. Used for singleton periodic jobs; safe to call from
 /// several workers.
@@ -203,6 +228,10 @@ pub async fn claim(
     now: DateTime<Utc>,
     lease: Duration,
 ) -> sqlx::Result<Option<Job>> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("SET LOCAL app.queue_claim = 'on'")
+        .execute(&mut *tx)
+        .await?;
     let row: Option<Row> = sqlx::query_as(&format!(
         "UPDATE job SET status = 'running', locked_until = $2, claim_id = gen_random_uuid(),
                         updated_at = $1
@@ -222,8 +251,9 @@ pub async fn claim(
     ))
     .bind(now)
     .bind(now + lease)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await?;
+    tx.commit().await?;
     Ok(row.map(Into::into))
 }
 

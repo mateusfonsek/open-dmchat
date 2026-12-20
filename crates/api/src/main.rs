@@ -26,6 +26,8 @@ async fn main() -> Result<()> {
     let app = dmchat_api::router(AppState {
         pool,
         clock: Arc::new(SystemClock),
+        login: Arc::new(config.login),
+        graph: Arc::new(dmchat_channel_instagram::graph::HttpGraphApi::default()),
         webhook: Arc::new(config.webhook),
     });
     let listener = tokio::net::TcpListener::bind(config.bind_addr)
