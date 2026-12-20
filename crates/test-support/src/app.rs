@@ -35,9 +35,20 @@ pub struct TestApp {
 pub struct TestResponse {
     pub status: StatusCode,
     pub body: Bytes,
+    pub headers: axum::http::HeaderMap,
 }
 
 impl TestResponse {
+    pub fn cookie(&self, name: &str) -> String {
+        self.headers
+            .get_all("set-cookie")
+            .iter()
+            .map(|h| h.to_str().unwrap().split(';').next().unwrap())
+            .find(|v| v.starts_with(&format!("{name}=")))
+            .unwrap()
+            .to_owned()
+    }
+
     pub fn text(&self) -> String {
         String::from_utf8(self.body.to_vec()).expect("response body is UTF-8")
     }
@@ -64,6 +75,14 @@ impl TestApp {
         let router = dmchat_api::router(AppState {
             pool: pool.clone(),
             clock: Arc::new(clock.clone()),
+            graph: Arc::new(graph.clone()),
+            login: Arc::new(dmchat_api::config::LoginConfig {
+                app_id: "test-app".into(),
+                config_id: "test-config".into(),
+                callback: "https://example.com/api/auth/callback".into(),
+                secure: true,
+                key: dmchat_db::token::TokenKey::new([42; 32]),
+            }),
             webhook: Arc::new(WebhookConfig {
                 app_secret: Secret::new(APP_SECRET),
                 verify_token: Secret::new(VERIFY_TOKEN),
@@ -97,18 +116,83 @@ impl TestApp {
             .await
             .expect("router is infallible");
         let status = response.status();
+        let headers = response.headers().clone();
         let body = response
             .into_body()
             .collect()
             .await
             .expect("read response body")
             .to_bytes();
-        TestResponse { status, body }
+        TestResponse {
+            status,
+            body,
+            headers,
+        }
     }
 
     pub async fn get(&self, uri: &str) -> TestResponse {
         self.request(Request::get(uri).body(Body::empty()).unwrap())
             .await
+    }
+
+    pub async fn with_cookie(&self, method: &str, uri: &str, cookie: &str) -> TestResponse {
+        self.request(
+            Request::builder()
+                .method(method)
+                .uri(uri)
+                .header("cookie", cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+    }
+
+    pub async fn start_sign_in(&self) -> (String, String) {
+        let start = self.get("/api/auth/start").await;
+        let url = url::Url::parse(start.headers["location"].to_str().unwrap()).unwrap();
+        assert_eq!(url.host_str(), Some("www.facebook.com"));
+        let query: std::collections::HashMap<_, _> = url.query_pairs().collect();
+        assert_eq!(query["config_id"], "test-config");
+        assert_eq!(
+            query["redirect_uri"],
+            "https://example.com/api/auth/callback"
+        );
+        (
+            format!("/api/auth/callback?code=test-code&state={}", query["state"]),
+            start.cookie("oauth"),
+        )
+    }
+
+    /// Script the full sign-in and return the opaque session cookie.
+    pub async fn sign_in(&self, business: &str, ids: &[&str]) -> String {
+        use dmchat_channel_instagram::graph::GraphMethod::{Get, Post};
+        use serde_json::json;
+        let data: Vec<_> = ids
+            .iter()
+            .map(|id| json!({"id":id,"username":format!("sample_{id}")}))
+            .collect();
+        self.graph
+            .respond(
+                Get,
+                "/oauth/access_token",
+                json!({"access_token":"synthetic-grant"}),
+            )
+            .respond(Get, "/me", json!({"client_business_id":business}))
+            .respond(Get, "/me/assigned_instagram_accounts", json!({"data":data}));
+        for id in ids {
+            self.graph.respond(Get,&format!("/{id}"),json!({"username":format!("sample_{id}"),"profile_picture_url":format!("https://example.com/{id}.jpg")}))
+                .respond(Post,&format!("/{id}/subscribed_apps"),json!({"success":true}));
+        }
+        let (uri, cookie) = self.start_sign_in().await;
+        let response = self.with_cookie("GET", &uri, &cookie).await;
+        assert_eq!(response.status, 303);
+        assert_eq!(response.headers["location"], "/");
+        assert!(!format!("{response:?}").contains("synthetic-grant"));
+        let header = response.headers["set-cookie"].to_str().unwrap();
+        for flag in ["Secure", "HttpOnly", "SameSite=Lax"] {
+            assert!(header.contains(flag));
+        }
+        response.cookie("session")
     }
 
     /// Posts a webhook delivery signed with [`APP_SECRET`].

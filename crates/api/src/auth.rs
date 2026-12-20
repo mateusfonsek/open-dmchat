@@ -1,0 +1,229 @@
+//! Same-origin UI endpoints. Only the opaque session id crosses the cookie boundary.
+use crate::AppState;
+use axum::{
+    Json, Router,
+    extract::{Path, Query, State},
+    http::{HeaderMap, StatusCode, header},
+    response::{IntoResponse, Redirect, Response},
+    routing::{get, post},
+};
+use chrono::Duration;
+use dmchat_channel_instagram::login;
+use dmchat_db::{account, session};
+use hmac::{Hmac, Mac};
+use serde::{Deserialize, Serialize};
+use sha2::Sha256;
+use ts_rs::TS;
+use uuid::Uuid;
+
+const SESSION: Duration = Duration::days(30);
+const STATE: Duration = Duration::minutes(10);
+
+pub fn routes() -> Router<AppState> {
+    Router::new()
+        .route("/auth/start", get(start))
+        .route("/auth/callback", get(callback))
+        .route("/auth/logout", post(logout))
+        .route("/accounts", get(accounts))
+        .route("/accounts/{id}", get(detail))
+        .layer(axum::middleware::map_response(
+            |mut res: Response| async move {
+                res.headers_mut().insert(
+                    header::CACHE_CONTROL,
+                    header::HeaderValue::from_static("no-store"),
+                );
+                res.headers_mut().insert(
+                    header::REFERRER_POLICY,
+                    header::HeaderValue::from_static("no-referrer"),
+                );
+                res
+            },
+        ))
+}
+
+fn cookie(headers: &HeaderMap, name: &str) -> Option<Uuid> {
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|h| h.to_str().ok())
+        .flat_map(|h| h.split(';'))
+        .filter_map(|part| part.trim().split_once('='))
+        .find(|(key, _)| *key == name)?
+        .1
+        .parse()
+        .ok()
+}
+
+fn set_cookie(app: &AppState, res: &mut Response, name: &str, value: Uuid, ttl: Duration) {
+    let secure = if app.login.secure { "; Secure" } else { "" };
+    let value = format!(
+        "{name}={value}; Path=/; HttpOnly; SameSite=Lax; Max-Age={}{secure}",
+        ttl.num_seconds()
+    );
+    res.headers_mut()
+        .append(header::SET_COOKIE, value.parse().expect("cookie with UUID"));
+}
+
+fn signature(app: &AppState, nonce: Uuid, expires: i64) -> Hmac<Sha256> {
+    let mut mac =
+        Hmac::new_from_slice(app.webhook.app_secret.expose().as_bytes()).expect("HMAC key");
+    mac.update(b"dmchat:oauth:");
+    mac.update(nonce.as_bytes());
+    mac.update(&expires.to_be_bytes());
+    mac
+}
+
+async fn start(State(app): State<AppState>) -> Response {
+    let nonce = Uuid::new_v4();
+    let expires = (app.clock.now() + STATE).timestamp();
+    let tag = signature(&app, nonce, expires).finalize().into_bytes();
+    let state = format!("{expires}.{}", hex::encode(tag));
+    let url = login::authorize(
+        &app.login.app_id,
+        &app.login.config_id,
+        &app.login.callback,
+        &state,
+    );
+    let mut res = Redirect::to(url.as_str()).into_response();
+    set_cookie(&app, &mut res, "oauth", nonce, STATE);
+    res
+}
+
+#[derive(Deserialize)]
+struct Callback {
+    code: Option<String>,
+    state: Option<String>,
+}
+
+fn verify(app: &AppState, headers: &HeaderMap, query: &Callback) -> Option<()> {
+    let nonce = cookie(headers, "oauth")?;
+    let (time, tag) = query.state.as_ref()?.split_once('.')?;
+    let expires = time.parse().ok()?;
+    if app.clock.now().timestamp() >= expires {
+        return None;
+    }
+    signature(app, nonce, expires)
+        .verify_slice(&hex::decode(tag).ok()?)
+        .ok()
+}
+
+async fn callback(
+    State(app): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Callback>,
+) -> Result<Response, StatusCode> {
+    verify(&app, &headers, &query).ok_or(StatusCode::BAD_REQUEST)?;
+    let mut res = match query.code.filter(|c| !c.is_empty()) {
+        Some(code) => match finish(&app, &code, cookie(&headers, "session")).await {
+            Ok(id) => {
+                let mut res = Redirect::to("/").into_response();
+                set_cookie(&app, &mut res, "session", id, SESSION);
+                res
+            }
+            Err(()) => Redirect::to("/?signin=failed").into_response(),
+        },
+        None => Redirect::to("/?signin=failed").into_response(),
+    };
+    set_cookie(&app, &mut res, "oauth", Uuid::nil(), Duration::zero());
+    Ok(res)
+}
+
+async fn finish(app: &AppState, code: &str, previous: Option<Uuid>) -> Result<Uuid, ()> {
+    let grant = login::sign_in(
+        app.graph.as_ref(),
+        &app.login.app_id,
+        app.webhook.app_secret.expose(),
+        &app.login.callback,
+        code,
+    )
+    .await
+    .map_err(|_| tracing::warn!("Graph sign-in failed"))?;
+    let encrypted = app
+        .login
+        .key
+        .encrypt(&grant.business, &grant.token)
+        .map_err(|_| tracing::error!("token encryption failed"))?;
+    let shared: Vec<_> = grant
+        .accounts
+        .into_iter()
+        .map(|a| session::SharedAccount {
+            external_id: a.id,
+            username: a.username,
+            picture: a.picture,
+        })
+        .collect();
+    let now = app.clock.now();
+    session::sign_in(
+        &app.pool,
+        &grant.business,
+        &encrypted,
+        &shared,
+        now,
+        now + SESSION,
+        previous,
+    )
+    .await
+    .map_err(|_| tracing::error!("could not save sign-in"))
+}
+
+async fn logout(State(app): State<AppState>, headers: HeaderMap) -> Result<Response, StatusCode> {
+    if let Some(id) = cookie(&headers, "session") {
+        session::sign_out(&app.pool, id).await.map_err(db_error)?;
+    }
+    let mut res = StatusCode::NO_CONTENT.into_response();
+    set_cookie(&app, &mut res, "session", Uuid::nil(), Duration::zero());
+    Ok(res)
+}
+
+fn db_error(_: sqlx::Error) -> StatusCode {
+    StatusCode::INTERNAL_SERVER_ERROR
+}
+
+async fn grants(app: &AppState, headers: &HeaderMap) -> Result<Vec<Uuid>, StatusCode> {
+    let id = cookie(headers, "session").ok_or(StatusCode::UNAUTHORIZED)?;
+    session::grants(&app.pool, id, app.clock.now())
+        .await
+        .map_err(db_error)?
+        .ok_or(StatusCode::UNAUTHORIZED)
+}
+
+#[derive(Serialize, TS)]
+#[ts(export, export_to = "../../../web/src/generated/")]
+struct Account {
+    id: Uuid,
+    username: String,
+    picture: Option<String>,
+    disconnected: bool,
+}
+
+async fn load(app: &AppState, id: Uuid) -> Result<Account, StatusCode> {
+    let a = account::summary(&app.pool, id).await.map_err(db_error)?;
+    Ok(Account {
+        id: a.id,
+        username: a.username,
+        picture: a.picture,
+        disconnected: a.disconnected,
+    })
+}
+
+async fn accounts(
+    State(app): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<Account>>, StatusCode> {
+    let mut result = Vec::new();
+    for id in grants(&app, &headers).await? {
+        result.push(load(&app, id).await?);
+    }
+    Ok(Json(result))
+}
+
+async fn detail(
+    State(app): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Result<Json<Account>, StatusCode> {
+    if !grants(&app, &headers).await?.contains(&id) {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    Ok(Json(load(&app, id).await?))
+}
