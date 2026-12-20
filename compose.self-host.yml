@@ -1,0 +1,68 @@
+name: dmchat
+
+services:
+  postgres:
+    image: postgres:17
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: dmchat
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?required}
+      APP_DB_PASSWORD: ${APP_DB_PASSWORD:?required}
+    volumes:
+      - database:/var/lib/postgresql/data
+      - ./scripts/self-host-role.sql:/docker-entrypoint-initdb.d/role.sql:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "dmchat"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  api:
+    image: ${COMPOSE_PROJECT_NAME}-app
+    build: .
+    pull_policy: never
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    command: api
+    environment:
+      DATABASE_URL: &database postgres://dmchat_app:${APP_DB_PASSWORD:?required}@postgres/dmchat
+      RUST_LOG: ${RUST_LOG:-info}
+      PUBLIC_URL: ${PUBLIC_URL:?required}
+      META_APP_ID: ${META_APP_ID:?required}
+      META_APP_SECRET: ${META_APP_SECRET:?required}
+      META_LOGIN_CONFIG_ID: ${META_LOGIN_CONFIG_ID:?required}
+      TOKEN_ENCRYPTION_KEY: ${TOKEN_ENCRYPTION_KEY:?required}
+      WEBHOOK_VERIFY_TOKEN: ${WEBHOOK_VERIFY_TOKEN:?required}
+
+  worker:
+    image: ${COMPOSE_PROJECT_NAME}-app
+    pull_policy: never
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    command: worker
+    environment:
+      DATABASE_URL: *database
+      RUST_LOG: ${RUST_LOG:-info}
+      WORKER_POLL_INTERVAL_MS: ${WORKER_POLL_INTERVAL_MS:-1000}
+
+  proxy:
+    build:
+      context: .
+      target: proxy
+    restart: unless-stopped
+    depends_on: [api]
+    environment:
+      PUBLIC_URL: ${PUBLIC_URL:?required}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - certificates:/data
+
+volumes:
+  database:
+  certificates:

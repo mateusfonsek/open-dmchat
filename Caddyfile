@@ -1,0 +1,11 @@
+{$PUBLIC_URL} {
+	@backend path /api /api/* /webhooks/instagram /healthz
+	handle @backend {
+		reverse_proxy api:8080
+	}
+	handle {
+		root * /srv
+		try_files {path} /index.html
+		file_server
+	}
+}
