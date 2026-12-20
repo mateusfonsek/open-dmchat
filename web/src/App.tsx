@@ -14,10 +14,18 @@ import type { Account } from "./generated/Account";
 import { initialLanguage, messages, type Language } from "./i18n";
 
 function Identity({ account }: { account: Account }) {
+	const [expired, setExpired] = useState<string>();
 	return (
 		<>
-			{account.picture ? (
-				<img alt="" referrerPolicy="no-referrer" src={account.picture} />
+			{account.picture && expired !== account.picture ? (
+				<img
+					alt=""
+					onError={(event) =>
+						setExpired(event.currentTarget.getAttribute("src") ?? undefined)
+					}
+					referrerPolicy="no-referrer"
+					src={account.picture}
+				/>
 			) : (
 				<span className="avatar">{account.username[0]?.toUpperCase()}</span>
 			)}

@@ -74,3 +74,11 @@ it("offers another sign-in after an empty grant", async () => {
 	await screen.findByText("No Instagram accounts shared");
 	screen.getByText("Sign in again");
 });
+
+it("replaces an expired picture with the Account initial", async () => {
+	load([first]);
+	await screen.findByText("@sample_one");
+	fireEvent.error(screen.getByRole("presentation"));
+	expect(document.querySelector("img")).toBeNull();
+	screen.getByText("S");
+});
