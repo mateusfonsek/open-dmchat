@@ -1,0 +1,92 @@
+# Testing
+
+Tests assert externally observable behaviour: HTTP responses, stored rows a
+user could see, and calls made to Meta. CI never calls Meta.
+
+## Primary seam: `dmchat-test-support`
+
+End-to-end backend tests live in `crates/test-support/tests/` and use
+[`TestApp`](../crates/test-support/src/app.rs), which wires together:
+
+- the **real API router**, called in-process with real HTTP requests;
+- a **fresh Postgres database per test**, created and migrated by
+  `#[sqlx::test]` from `DATABASE_URL` (dropped after a passing test);
+- the **real worker**, run synchronously by `drain_jobs()`;
+- a **fake clock** (`app.clock` / `app.advance(..)`) used by both the API and
+  the worker, so retries, timers and retention are deterministic;
+- a **fake Graph API** (`app.graph`) behind the `GraphApi` trait of
+  `channel-instagram`: it records every request and answers with scripted
+  responses or Meta errors.
+
+```rust
+use chrono::Duration;
+use dmchat_channel_instagram::graph::GraphMethod;
+use dmchat_test_support::{TestApp, fixtures, graph_error};
+use serde_json::json;
+use sqlx::PgPool;
+
+#[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
+async fn example(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let account = app.seed_instagram_account("17840000000000001").await;
+
+    // Script Meta's answers before they are needed.
+    app.graph
+        .respond(GraphMethod::Post, "/17840000000000001/messages", json!({"message_id": "m1"}))
+        .fail(GraphMethod::Post, "/17840000000000001/messages", graph_error(10, Some(2534023)));
+
+    // A webhook signed with the test app secret.
+    let res = app
+        .post_webhook(&fixtures::comment("17840000000000001", "18000000000000001", "link"))
+        .await;
+    assert_eq!(res.status, 200);
+
+    // Run every job that is due now.
+    app.drain_jobs().await;
+
+    // Move time forward and run what became due (retries, delays, purge).
+    app.advance(Duration::hours(1));
+    app.drain_jobs().await;
+
+    // Assert on what Meta received (illustrative: no handler sends yet).
+    let sent = app.graph.calls_to(GraphMethod::Post, "/17840000000000001/messages");
+    assert_eq!(sent.len(), 1);
+}
+```
+
+Cheat sheet:
+
+| Need | Use |
+|---|---|
+| Signed webhook | `app.post_webhook(&payload)` |
+| Bad or missing signature | `app.post_webhook_raw(bytes, Some("sha256=..."))` / `None` |
+| Any request | `app.get(uri)`, `app.request(Request)` → `TestResponse { status, body }` (`.text()`, `.json()`) |
+| Run jobs | `app.drain_jobs()` → `Vec<Handled>` (job + outcome or error) |
+| Time | `app.advance(Duration)`, `app.clock.set(..)`, `app.clock_now()` |
+| Meta answers | `app.graph.respond(..)`, `app.graph.fail(.., graph_error(code, subcode))`; unscripted calls answer `{}` |
+| Meta calls made | `app.graph.calls()`, `app.graph.calls_to(method, path)` |
+| Data setup | `app.seed_instagram_account(ig_id)`, `app.disconnect_account(id)` |
+| Payloads | `fixtures::comment(..)`, `fixtures::delivery(..)` (synthetic ids only) |
+
+Grow the harness instead of reaching around it: add fixtures to
+`fixtures.rs` and setup helpers to `TestApp` as new tickets need them.
+Fixtures are synthetic; never paste captured payloads, real ids or usernames.
+
+Every endpoint that touches tenant data needs an isolation test: seed two
+Accounts and prove Account A cannot read or affect Account B.
+
+## Secondary seam: pure functions
+
+Combinatorial cases of the pure crates (`route`, `step`, `render`, keyword
+matching) are unit-tested inside those crates, without a database.
+
+## Running
+
+```sh
+docker compose up -d
+export DATABASE_URL=postgres://dmchat:dmchat@localhost:5432/dmchat
+cargo test --workspace
+```
+
+The `jobs` crate has its own queue tests in `crates/jobs/tests/` (claiming,
+`SKIP LOCKED`, leases, retries, partition order, advisory locks).
