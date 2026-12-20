@@ -15,6 +15,9 @@ CREATE TABLE job (
     attempts       INTEGER NOT NULL DEFAULT 0,
     max_attempts   INTEGER NOT NULL DEFAULT 5,
     locked_until   TIMESTAMPTZ,
+    -- New random value on every claim; state changes must present it, so a
+    -- worker whose lease expired cannot overwrite a newer claimant's result.
+    claim_id       UUID,
     last_error     TEXT,
     created_at     TIMESTAMPTZ NOT NULL,
     updated_at     TIMESTAMPTZ NOT NULL

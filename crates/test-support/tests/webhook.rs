@@ -150,3 +150,20 @@ async fn a_signed_body_that_is_not_json_is_rejected_and_not_stored(pool: PgPool)
     assert_eq!(res.status, 400);
     assert!(app.raw_events().await.is_empty());
 }
+
+#[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
+async fn a_malformed_entry_does_not_drop_its_valid_siblings(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    app.seed_instagram_account(IG_ACCOUNT).await;
+
+    let res = app
+        .post_webhook(&fixtures::delivery(vec![
+            fixtures::comment_entry(IG_ACCOUNT, "18000000000000006", "link"),
+            serde_json::json!({ "time": 1, "changes": [] }),
+        ]))
+        .await;
+    app.drain_jobs().await;
+
+    assert_eq!(res.status, 200);
+    assert_eq!(app.raw_events().await[0].status, RawEventStatus::Processed);
+}

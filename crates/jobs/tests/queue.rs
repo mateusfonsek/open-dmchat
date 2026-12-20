@@ -2,7 +2,8 @@
 
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use dmchat_jobs::{
-    JobStatus, MAX_ATTEMPTS, NewJob, backoff, claim, complete, enqueue, fail, find, reschedule,
+    JobError, JobStatus, MAX_ATTEMPTS, NewJob, backoff, claim, complete, enqueue, fail, find,
+    reschedule, run_again_at,
 };
 use serde_json::json;
 use sqlx::PgPool;
@@ -14,8 +15,10 @@ fn t0() -> DateTime<Utc> {
 }
 
 async fn add(pool: &PgPool, job: NewJob) -> i64 {
-    let mut conn = pool.acquire().await.unwrap();
-    enqueue(&mut conn, job, t0()).await.unwrap()
+    let mut tx = pool.begin().await.unwrap();
+    let id = enqueue(&mut tx, job, t0()).await.unwrap();
+    tx.commit().await.unwrap();
+    id
 }
 
 fn job(run_at: DateTime<Utc>) -> NewJob {
@@ -77,8 +80,8 @@ async fn a_claimed_job_is_leased_until_it_expires(pool: PgPool) {
 #[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
 async fn completed_jobs_are_not_claimed_again(pool: PgPool) {
     let id = add(&pool, job(t0())).await;
-    claim(&pool, t0(), LEASE).await.unwrap().unwrap();
-    complete(&pool, id, t0()).await.unwrap();
+    let claimed = claim(&pool, t0(), LEASE).await.unwrap().unwrap();
+    complete(&pool, &claimed, t0()).await.unwrap();
 
     assert_eq!(
         find(&pool, id).await.unwrap().unwrap().status,
@@ -133,8 +136,8 @@ async fn failures_retry_with_exponential_backoff_then_fail(pool: PgPool) {
 #[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
 async fn reschedule_does_not_consume_an_attempt(pool: PgPool) {
     let id = add(&pool, job(t0())).await;
-    claim(&pool, t0(), LEASE).await.unwrap().unwrap();
-    reschedule(&pool, id, t0() + Duration::seconds(5), t0())
+    let claimed = claim(&pool, t0(), LEASE).await.unwrap().unwrap();
+    reschedule(&pool, &claimed, t0() + Duration::seconds(5), t0())
         .await
         .unwrap();
 
@@ -162,7 +165,7 @@ async fn a_partition_runs_one_job_at_a_time_in_order(pool: PgPool) {
     assert!(claim(&pool, t0(), LEASE).await.unwrap().is_none());
 
     // Even when a1 is pushed back, a2 never overtakes it.
-    reschedule(&pool, a1, t0() + Duration::seconds(10), t0())
+    reschedule(&pool, &first, t0() + Duration::seconds(10), t0())
         .await
         .unwrap();
     assert!(
@@ -171,15 +174,12 @@ async fn a_partition_runs_one_job_at_a_time_in_order(pool: PgPool) {
             .unwrap()
             .is_none()
     );
-    assert_eq!(
-        claim(&pool, t0() + Duration::seconds(10), LEASE)
-            .await
-            .unwrap()
-            .unwrap()
-            .id,
-        a1
-    );
-    complete(&pool, a1, t0()).await.unwrap();
+    let first = claim(&pool, t0() + Duration::seconds(10), LEASE)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(first.id, a1);
+    complete(&pool, &first, t0()).await.unwrap();
     assert_eq!(
         claim(&pool, t0() + Duration::seconds(10), LEASE)
             .await
@@ -219,5 +219,119 @@ async fn the_partition_lock_is_held_until_the_transaction_ends(pool: PgPool) {
         dmchat_jobs::try_lock_partition(&mut next, &key)
             .await
             .unwrap()
+    );
+}
+
+#[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
+async fn a_stale_claimant_cannot_overwrite_a_newer_result(pool: PgPool) {
+    let id = add(&pool, job(t0())).await;
+    let stale = claim(&pool, t0(), LEASE).await.unwrap().unwrap();
+    // Worker A stalls past its lease; worker B takes over and finishes.
+    let later = t0() + LEASE + Duration::seconds(1);
+    let fresh = claim(&pool, later, LEASE).await.unwrap().unwrap();
+    assert_ne!(stale.claim_id, fresh.claim_id);
+    complete(&pool, &fresh, later).await.unwrap();
+
+    // A resumes: every state change is refused.
+    assert!(matches!(
+        fail(&pool, &stale, "late", later).await,
+        Err(JobError::LostClaim(_))
+    ));
+    assert!(matches!(
+        complete(&pool, &stale, later).await,
+        Err(JobError::LostClaim(_))
+    ));
+    assert!(matches!(
+        reschedule(&pool, &stale, later, later).await,
+        Err(JobError::LostClaim(_))
+    ));
+    assert!(matches!(
+        run_again_at(&pool, &stale, later, later).await,
+        Err(JobError::LostClaim(_))
+    ));
+
+    let stored = find(&pool, id).await.unwrap().unwrap();
+    assert_eq!((stored.status, stored.attempts), (JobStatus::Done, 0));
+}
+
+#[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
+async fn a_stale_claimant_cannot_touch_a_job_still_running_under_a_new_claim(pool: PgPool) {
+    add(&pool, job(t0())).await;
+    let stale = claim(&pool, t0(), LEASE).await.unwrap().unwrap();
+    let later = t0() + LEASE + Duration::seconds(1);
+    let fresh = claim(&pool, later, LEASE).await.unwrap().unwrap();
+
+    assert!(matches!(
+        complete(&pool, &stale, later).await,
+        Err(JobError::LostClaim(_))
+    ));
+    complete(&pool, &fresh, later).await.unwrap();
+}
+
+#[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
+async fn a_successful_periodic_run_resets_the_retry_budget(pool: PgPool) {
+    let id = add(&pool, job(t0())).await;
+    let mut now = t0();
+    // Many more failures than MAX_ATTEMPTS over time, each followed by a
+    // successful cycle.
+    for _ in 0..(MAX_ATTEMPTS * 2) {
+        let claimed = claim(&pool, now, LEASE).await.unwrap().expect("due");
+        assert_eq!(
+            fail(&pool, &claimed, "transient", now).await.unwrap(),
+            JobStatus::Pending
+        );
+        now += backoff(1);
+        let claimed = claim(&pool, now, LEASE).await.unwrap().expect("due");
+        run_again_at(&pool, &claimed, now + Duration::hours(1), now)
+            .await
+            .unwrap();
+        now += Duration::hours(1);
+    }
+    let stored = find(&pool, id).await.unwrap().unwrap();
+    assert_eq!((stored.status, stored.attempts), (JobStatus::Pending, 0));
+    assert_eq!(stored.last_error, None);
+}
+
+#[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
+async fn concurrent_enqueues_of_a_partition_keep_commit_order(pool: PgPool) {
+    // Transaction 1 enqueues for the partition but has not committed yet.
+    let mut first = pool.begin().await.unwrap();
+    let first_id = enqueue(&mut first, job(t0()).partition("contact:a"), t0())
+        .await
+        .unwrap();
+
+    // Transaction 2 for the same partition waits for transaction 1...
+    let second = tokio::spawn({
+        let pool = pool.clone();
+        async move {
+            let mut tx = pool.begin().await.unwrap();
+            let id = enqueue(&mut tx, job(t0()).partition("contact:a"), t0())
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+            id
+        }
+    });
+    // ...while other partitions are not blocked.
+    let other = add(&pool, job(t0()).partition("contact:b")).await;
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    assert!(!second.is_finished(), "same-partition enqueue must wait");
+    assert_eq!(claim(&pool, t0(), LEASE).await.unwrap().unwrap().id, other);
+    assert!(claim(&pool, t0(), LEASE).await.unwrap().is_none());
+
+    first.commit().await.unwrap();
+    let second_id = second.await.unwrap();
+    assert!(second_id > first_id);
+
+    let head = claim(&pool, t0(), LEASE).await.unwrap().unwrap();
+    assert_eq!(head.id, first_id);
+    assert!(
+        claim(&pool, t0(), LEASE).await.unwrap().is_none(),
+        "second waits for first"
+    );
+    complete(&pool, &head, t0()).await.unwrap();
+    assert_eq!(
+        claim(&pool, t0(), LEASE).await.unwrap().unwrap().id,
+        second_id
     );
 }

@@ -97,6 +97,21 @@ pub async fn find<'e>(executor: impl PgExecutor<'e>, id: i64) -> sqlx::Result<Op
     Ok(row.map(Into::into))
 }
 
+/// Loads a raw event and locks its row until the transaction ends, so two
+/// handlers of the same delivery never both see it pending.
+pub async fn find_for_update<'e>(
+    executor: impl PgExecutor<'e>,
+    id: i64,
+) -> sqlx::Result<Option<RawEvent>> {
+    let row: Option<Row> = sqlx::query_as(&format!(
+        "SELECT {COLUMNS} FROM raw_event WHERE id = $1 FOR UPDATE"
+    ))
+    .bind(id)
+    .fetch_optional(executor)
+    .await?;
+    Ok(row.map(Into::into))
+}
+
 /// All raw events, oldest first. Meant for tests and debugging tools.
 pub async fn list<'e>(executor: impl PgExecutor<'e>) -> sqlx::Result<Vec<RawEvent>> {
     let rows: Vec<Row> = sqlx::query_as(&format!("SELECT {COLUMNS} FROM raw_event ORDER BY id"))

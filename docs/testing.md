@@ -89,4 +89,5 @@ cargo test --workspace
 ```
 
 The `jobs` crate has its own queue tests in `crates/jobs/tests/` (claiming,
-`SKIP LOCKED`, leases, retries, partition order, advisory locks).
+`SKIP LOCKED`, leases and claim tokens, retries, periodic budget reset,
+partition order under concurrent enqueues, advisory locks).

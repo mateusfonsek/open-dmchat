@@ -12,7 +12,7 @@ use std::{sync::Arc, time::Duration as StdDuration};
 use anyhow::Result;
 use chrono::{DateTime, Duration, Utc};
 use dmchat_channel_instagram::graph::GraphApi;
-use dmchat_jobs::{Clock, Job, JobStatus, kind};
+use dmchat_jobs::{Clock, Job, JobError, JobStatus};
 use sqlx::PgPool;
 
 pub use config::WorkerConfig;
@@ -33,48 +33,83 @@ pub struct WorkerContext {
 pub enum Outcome {
     /// Finished.
     Done,
-    /// Run the same job again at the given time without consuming an attempt
-    /// (busy contact lock, next run of a periodic job).
+    /// A periodic job finished this cycle: run it again at the given time
+    /// with a fresh retry budget.
     RunAgainAt(DateTime<Utc>),
+    /// Not done yet (e.g. busy contact lock): try again at the given time
+    /// without consuming an attempt.
+    Postpone(DateTime<Utc>),
 }
 
 /// Report of one job handled by [`run_once`].
 #[derive(Debug, Clone)]
 pub struct Handled {
     pub job: Job,
-    /// The handler's outcome, or its error message when the attempt failed.
+    /// The handler's outcome, or its error message when the attempt failed
+    /// (including a claim lost to another worker after the lease expired).
     pub result: Result<Outcome, String>,
 }
 
 /// Inserts the periodic system jobs if they are missing. Called at startup.
 pub async fn schedule_system_jobs(ctx: &WorkerContext) -> Result<()> {
-    dmchat_jobs::ensure_scheduled(&ctx.pool, kind::PURGE, ctx.clock.now()).await?;
+    let now = ctx.clock.now();
+    for kind in handlers::PERIODIC {
+        dmchat_jobs::ensure_scheduled(&ctx.pool, kind, now, now).await?;
+    }
     Ok(())
 }
 
 /// Claims and handles one ready job. Returns `None` when no job is ready.
+///
+/// The handler's database work and the job's state change are committed in
+/// one transaction, and the state change requires the job's current claim:
+/// if the lease expired and another worker took the job over, everything this
+/// attempt did is rolled back.
 pub async fn run_once(ctx: &WorkerContext) -> Result<Option<Handled>> {
     let Some(job) = dmchat_jobs::claim(&ctx.pool, ctx.clock.now(), LEASE).await? else {
         return Ok(None);
     };
-    let result = handlers::dispatch(ctx, &job).await;
+    let mut tx = ctx.pool.begin().await?;
+    let handled = handlers::dispatch(ctx, &mut tx, &job).await;
     let now = ctx.clock.now();
-    let result = match result {
-        Ok(Outcome::Done) => {
-            dmchat_jobs::complete(&ctx.pool, job.id, now).await?;
-            Ok(Outcome::Done)
-        }
-        Ok(Outcome::RunAgainAt(at)) => {
-            dmchat_jobs::reschedule(&ctx.pool, job.id, at, now).await?;
-            Ok(Outcome::RunAgainAt(at))
+    let result = match handled {
+        Ok(outcome) => {
+            let applied = match &outcome {
+                Outcome::Done => dmchat_jobs::complete(&mut *tx, &job, now).await,
+                Outcome::RunAgainAt(at) => {
+                    dmchat_jobs::run_again_at(&mut *tx, &job, *at, now).await
+                }
+                Outcome::Postpone(at) => dmchat_jobs::reschedule(&mut *tx, &job, *at, now).await,
+            };
+            match applied {
+                Ok(()) => {
+                    tx.commit().await?;
+                    Ok(outcome)
+                }
+                Err(error) => {
+                    tx.rollback().await?;
+                    Err(lost_or_fatal(&job, error)?)
+                }
+            }
         }
         Err(error) => {
+            tx.rollback().await?;
             let message = format!("{error:#}");
-            let status = dmchat_jobs::fail(&ctx.pool, &job, &message, now).await?;
-            if status == JobStatus::Failed {
-                tracing::error!(job_id = job.id, kind = %job.kind, error = %message, "job failed for good");
-            } else {
-                tracing::warn!(job_id = job.id, kind = %job.kind, error = %message, "job attempt failed");
+            match dmchat_jobs::fail(&ctx.pool, &job, &message, now).await {
+                Ok(JobStatus::Failed) => {
+                    tracing::error!(job_id = job.id, kind = %job.kind, error = %message, "job failed for good");
+                    if let Some(interval) = handlers::periodic_interval(&job.kind) {
+                        // A periodic job must never stop: start a new cycle.
+                        dmchat_jobs::ensure_scheduled(&ctx.pool, &job.kind, now + interval, now)
+                            .await?;
+                    }
+                }
+                Ok(_) => {
+                    tracing::warn!(job_id = job.id, kind = %job.kind, error = %message, "job attempt failed");
+                }
+                Err(error) => {
+                    lost_or_fatal(&job, error)?;
+                }
             }
             Err(message)
         }
@@ -82,7 +117,20 @@ pub async fn run_once(ctx: &WorkerContext) -> Result<Option<Handled>> {
     Ok(Some(Handled { job, result }))
 }
 
-/// Polls the queue until `shutdown` resolves.
+/// A lost claim is reported as this attempt's error; a database error aborts.
+fn lost_or_fatal(job: &Job, error: JobError) -> Result<String> {
+    match error {
+        JobError::LostClaim(_) => {
+            tracing::warn!(job_id = job.id, kind = %job.kind, "lease expired; another worker owns the job, attempt rolled back");
+            Ok(error.to_string())
+        }
+        JobError::Db(error) => Err(error.into()),
+    }
+}
+
+/// Polls the queue until `shutdown` resolves. Shutdown is checked before
+/// every job, so a continuous backlog cannot delay it; the job in progress
+/// always finishes first.
 pub async fn run(
     ctx: WorkerContext,
     poll_interval: StdDuration,
@@ -91,6 +139,11 @@ pub async fn run(
     schedule_system_jobs(&ctx).await?;
     tokio::pin!(shutdown);
     loop {
+        tokio::select! {
+            biased;
+            _ = &mut shutdown => return Ok(()),
+            _ = std::future::ready(()) => {}
+        }
         let handled = match run_once(&ctx).await {
             Ok(handled) => handled.is_some(),
             Err(error) => {

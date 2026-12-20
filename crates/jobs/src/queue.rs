@@ -1,10 +1,21 @@
 use chrono::{DateTime, Duration, Utc};
 use serde_json::Value;
-use sqlx::{FromRow, PgConnection, PgExecutor, PgPool};
+use sqlx::{FromRow, PgExecutor, PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 /// Attempts before a job is marked failed.
 pub const MAX_ATTEMPTS: i32 = 5;
+
+/// Error of a state change on a claimed job.
+#[derive(Debug, thiserror::Error)]
+pub enum JobError {
+    /// The lease expired and another worker claimed (or finished) the job.
+    /// The caller must roll back whatever it did for this job.
+    #[error("job {0} is no longer claimed by this worker")]
+    LostClaim(i64),
+    #[error(transparent)]
+    Db(#[from] sqlx::Error),
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JobStatus {
@@ -72,6 +83,8 @@ pub struct Job {
     pub attempts: i32,
     pub max_attempts: i32,
     pub locked_until: Option<DateTime<Utc>>,
+    /// Token of the current claim; required by every state change.
+    pub claim_id: Option<Uuid>,
     pub last_error: Option<String>,
 }
 
@@ -87,6 +100,7 @@ struct Row {
     attempts: i32,
     max_attempts: i32,
     locked_until: Option<DateTime<Utc>>,
+    claim_id: Option<Uuid>,
     last_error: Option<String>,
 }
 
@@ -103,20 +117,31 @@ impl From<Row> for Job {
             attempts: r.attempts,
             max_attempts: r.max_attempts,
             locked_until: r.locked_until,
+            claim_id: r.claim_id,
             last_error: r.last_error,
         }
     }
 }
 
 const COLUMNS: &str = "id, kind, account_id, partition_key, payload, status, run_at, attempts, \
-                       max_attempts, locked_until, last_error";
+                       max_attempts, locked_until, claim_id, last_error";
 
-/// Inserts a job; usually inside the transaction that produced it.
+/// Inserts a job inside the transaction that produced it.
+///
+/// For a partitioned job, concurrent enqueuers of the same partition are
+/// serialised until commit, so job ids follow commit order and a partition is
+/// claimed in arrival order (ADR-0004). Other partitions are not blocked.
 pub async fn enqueue(
-    conn: &mut PgConnection,
+    tx: &mut Transaction<'_, Postgres>,
     job: NewJob,
     now: DateTime<Utc>,
 ) -> sqlx::Result<i64> {
+    if let Some(key) = &job.partition_key {
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+            .bind(format!("enqueue:{key}"))
+            .execute(&mut **tx)
+            .await?;
+    }
     sqlx::query_scalar(
         "INSERT INTO job (kind, account_id, partition_key, payload, run_at, max_attempts, created_at, updated_at)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $7)
@@ -129,13 +154,19 @@ pub async fn enqueue(
     .bind(job.run_at)
     .bind(MAX_ATTEMPTS)
     .bind(now)
-    .fetch_one(conn)
+    .fetch_one(&mut **tx)
     .await
 }
 
-/// Inserts a system job of `kind` unless one is already pending or running.
-/// Used for singleton periodic jobs; safe to call from several workers.
-pub async fn ensure_scheduled(pool: &PgPool, kind: &str, now: DateTime<Utc>) -> sqlx::Result<()> {
+/// Inserts a system job of `kind`, due at `run_at`, unless one is already
+/// pending or running. Used for singleton periodic jobs; safe to call from
+/// several workers.
+pub async fn ensure_scheduled(
+    pool: &PgPool,
+    kind: &str,
+    run_at: DateTime<Utc>,
+    now: DateTime<Utc>,
+) -> sqlx::Result<()> {
     let mut tx = pool.begin().await?;
     // Serialise concurrent callers on the kind.
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
@@ -152,7 +183,7 @@ pub async fn ensure_scheduled(pool: &PgPool, kind: &str, now: DateTime<Utc>) -> 
     if !exists {
         enqueue(
             &mut tx,
-            NewJob::system(kind, Value::Object(Default::default()), now),
+            NewJob::system(kind, Value::Object(Default::default()), run_at),
             now,
         )
         .await?;
@@ -165,14 +196,16 @@ pub async fn ensure_scheduled(pool: &PgPool, kind: &str, now: DateTime<Utc>) -> 
 /// Ready means: pending with `run_at <= now`, or running with an expired
 /// lease. A job is skipped while an older job of its partition is still
 /// pending or running, so a partition is processed in id order. Concurrent
-/// claimers never get the same job (`FOR UPDATE SKIP LOCKED`).
+/// claimers never get the same job (`FOR UPDATE SKIP LOCKED`). Every claim
+/// gets a fresh `claim_id`; the state changes below require it.
 pub async fn claim(
     pool: &PgPool,
     now: DateTime<Utc>,
     lease: Duration,
 ) -> sqlx::Result<Option<Job>> {
     let row: Option<Row> = sqlx::query_as(&format!(
-        "UPDATE job SET status = 'running', locked_until = $2, updated_at = $1
+        "UPDATE job SET status = 'running', locked_until = $2, claim_id = gen_random_uuid(),
+                        updated_at = $1
           WHERE id = (
                 SELECT j.id FROM job j
                  WHERE ((j.status = 'pending' AND j.run_at <= $1)
@@ -194,39 +227,73 @@ pub async fn claim(
     Ok(row.map(Into::into))
 }
 
-/// Marks a claimed job as done.
-pub async fn complete<'e>(
+/// Applies a state change to a claimed job, only if `job` still holds the
+/// claim (running, same `claim_id`). Zero rows means the claim was lost.
+async fn transition<'e>(
     executor: impl PgExecutor<'e>,
-    job_id: i64,
-    now: DateTime<Utc>,
-) -> sqlx::Result<()> {
-    sqlx::query(
-        "UPDATE job SET status = 'done', locked_until = NULL, updated_at = $2 WHERE id = $1",
-    )
-    .bind(job_id)
-    .bind(now)
-    .execute(executor)
-    .await?;
+    job: &Job,
+    set: &str,
+    bind: impl FnOnce(
+        sqlx::query::Query<'_, Postgres, sqlx::postgres::PgArguments>,
+    ) -> sqlx::query::Query<'_, Postgres, sqlx::postgres::PgArguments>,
+) -> Result<(), JobError> {
+    let sql = format!(
+        "UPDATE job SET {set}, locked_until = NULL, claim_id = NULL
+          WHERE id = $1 AND status = 'running' AND claim_id = $2"
+    );
+    let query = sqlx::query(&sql).bind(job.id).bind(job.claim_id);
+    let result = bind(query).execute(executor).await?;
+    if result.rows_affected() == 0 {
+        return Err(JobError::LostClaim(job.id));
+    }
     Ok(())
 }
 
-/// Puts a claimed job back to run at `run_at` without consuming an attempt
-/// (contact lock busy, or a periodic job's next run).
-pub async fn reschedule<'e>(
+/// Marks a claimed job as done. Run it in the transaction holding the job's
+/// effects, so a lost claim rolls them back.
+pub async fn complete<'e>(
     executor: impl PgExecutor<'e>,
-    job_id: i64,
+    job: &Job,
+    now: DateTime<Utc>,
+) -> Result<(), JobError> {
+    transition(executor, job, "status = 'done', updated_at = $3", |q| {
+        q.bind(now)
+    })
+    .await
+}
+
+/// A periodic job finished a cycle successfully: run it again at `run_at`
+/// with a fresh retry budget.
+pub async fn run_again_at<'e>(
+    executor: impl PgExecutor<'e>,
+    job: &Job,
     run_at: DateTime<Utc>,
     now: DateTime<Utc>,
-) -> sqlx::Result<()> {
-    sqlx::query(
-        "UPDATE job SET status = 'pending', run_at = $2, locked_until = NULL, updated_at = $3 WHERE id = $1",
+) -> Result<(), JobError> {
+    transition(
+        executor,
+        job,
+        "status = 'pending', run_at = $3, attempts = 0, last_error = NULL, updated_at = $4",
+        |q| q.bind(run_at).bind(now),
     )
-    .bind(job_id)
-    .bind(run_at)
-    .bind(now)
-    .execute(executor)
-    .await?;
-    Ok(())
+    .await
+}
+
+/// Puts a claimed job back to run at `run_at` without consuming an attempt
+/// (e.g. contact lock busy).
+pub async fn reschedule<'e>(
+    executor: impl PgExecutor<'e>,
+    job: &Job,
+    run_at: DateTime<Utc>,
+    now: DateTime<Utc>,
+) -> Result<(), JobError> {
+    transition(
+        executor,
+        job,
+        "status = 'pending', run_at = $3, updated_at = $4",
+        |q| q.bind(run_at).bind(now),
+    )
+    .await
 }
 
 /// Records a failed attempt. The job is retried after [`backoff`] or, once it
@@ -236,29 +303,30 @@ pub async fn fail<'e>(
     job: &Job,
     error: &str,
     now: DateTime<Utc>,
-) -> sqlx::Result<JobStatus> {
+) -> Result<JobStatus, JobError> {
     let attempts = job.attempts + 1;
     let (status, run_at) = if attempts >= job.max_attempts {
         (JobStatus::Failed, job.run_at)
     } else {
         (JobStatus::Pending, now + backoff(attempts))
     };
-    sqlx::query(
-        "UPDATE job SET status = $2, attempts = $3, run_at = $4, last_error = $5,
-                        locked_until = NULL, updated_at = $6
-          WHERE id = $1",
-    )
-    .bind(job.id)
-    .bind(if status == JobStatus::Failed {
+    let status_text = if status == JobStatus::Failed {
         "failed"
     } else {
         "pending"
-    })
-    .bind(attempts)
-    .bind(run_at)
-    .bind(error)
-    .bind(now)
-    .execute(executor)
+    };
+    transition(
+        executor,
+        job,
+        "status = $3, attempts = $4, run_at = $5, last_error = $6, updated_at = $7",
+        |q| {
+            q.bind(status_text)
+                .bind(attempts)
+                .bind(run_at)
+                .bind(error.to_owned())
+                .bind(now)
+        },
+    )
     .await?;
     Ok(status)
 }

@@ -21,7 +21,13 @@ pub enum WebhookParseError {
 }
 
 /// Splits a delivery into its entries, keyed by Instagram account id.
-pub fn entries(delivery: &Value) -> Result<Vec<WebhookEntry>, WebhookParseError> {
+///
+/// The envelope is validated once (`Err` when it is not an Instagram
+/// delivery). Each entry is then parsed on its own, so a malformed entry is
+/// reported in place and never hides its valid siblings.
+pub fn entries(
+    delivery: &Value,
+) -> Result<Vec<Result<WebhookEntry, WebhookParseError>>, WebhookParseError> {
     let object = delivery.get("object").and_then(Value::as_str);
     if object != Some(OBJECT) {
         return Err(WebhookParseError::UnsupportedObject(
@@ -32,7 +38,7 @@ pub fn entries(delivery: &Value) -> Result<Vec<WebhookEntry>, WebhookParseError>
         .get("entry")
         .and_then(Value::as_array)
         .ok_or(WebhookParseError::MissingEntries)?;
-    entries
+    Ok(entries
         .iter()
         .enumerate()
         .map(|(index, entry)| {
@@ -47,7 +53,7 @@ pub fn entries(delivery: &Value) -> Result<Vec<WebhookEntry>, WebhookParseError>
                 body: entry.clone(),
             })
         })
-        .collect()
+        .collect())
 }
 
 #[cfg(test)]
@@ -67,7 +73,7 @@ mod tests {
         let ids: Vec<_> = entries(&delivery)
             .unwrap()
             .into_iter()
-            .map(|e| e.channel_account_id)
+            .map(|e| e.unwrap().channel_account_id)
             .collect();
         assert_eq!(ids, ["1000", "2000"]);
     }
@@ -82,9 +88,17 @@ mod tests {
             entries(&json!({"object": "instagram"})),
             Err(WebhookParseError::MissingEntries)
         );
-        assert_eq!(
-            entries(&json!({"object": "instagram", "entry": [{"time": 1}]})),
-            Err(WebhookParseError::MissingEntryId(0))
-        );
+    }
+
+    #[test]
+    fn a_malformed_entry_does_not_hide_its_siblings() {
+        let parsed = entries(&json!({
+            "object": "instagram",
+            "entry": [{"id": "1000", "time": 1}, {"time": 2}, {"id": "", "time": 3}]
+        }))
+        .unwrap();
+        assert_eq!(parsed[0].as_ref().unwrap().channel_account_id, "1000");
+        assert_eq!(parsed[1], Err(WebhookParseError::MissingEntryId(1)));
+        assert_eq!(parsed[2], Err(WebhookParseError::MissingEntryId(2)));
     }
 }

@@ -352,6 +352,7 @@ dependencies = [
  "sha2",
  "subtle",
  "thiserror",
+ "tokio",
 ]
 
 [[package]]
@@ -392,6 +393,7 @@ dependencies = [
  "dmchat-db",
  "serde_json",
  "sqlx",
+ "thiserror",
  "tokio",
  "uuid",
 ]

@@ -22,7 +22,10 @@ pub enum GraphMethod {
 }
 
 /// One Graph API call.
-#[derive(Debug, Clone, PartialEq)]
+///
+/// `Debug` redacts the access token, query values and body: they may hold
+/// credentials or personal data and must never reach logs or `last_error`.
+#[derive(Clone, PartialEq)]
 pub struct GraphRequest {
     pub method: GraphMethod,
     /// Path relative to the versioned base URL, starting with `/`
@@ -33,6 +36,19 @@ pub struct GraphRequest {
     pub body: Option<Value>,
     /// Access token of the Business connection; sent as a bearer token.
     pub access_token: String,
+}
+
+impl std::fmt::Debug for GraphRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let query_keys: Vec<&str> = self.query.iter().map(|(k, _)| k.as_str()).collect();
+        f.debug_struct("GraphRequest")
+            .field("method", &self.method)
+            .field("path", &self.path)
+            .field("query_keys", &query_keys)
+            .field("body", &self.body.as_ref().map(|_| "<redacted>"))
+            .field("access_token", &"<redacted>")
+            .finish()
+    }
 }
 
 impl GraphRequest {
@@ -74,6 +90,7 @@ pub enum GraphError {
         message: String,
     },
     /// The call did not produce a Meta answer (network, timeout, bad body).
+    /// The message never contains the URL, query or token.
     #[error("graph transport error: {0}")]
     Transport(String),
 }
@@ -120,6 +137,12 @@ struct ErrorBody {
     error_subcode: Option<i64>,
 }
 
+/// Describes a transport failure without the request URL, whose query may
+/// carry sensitive values.
+fn transport_error(error: reqwest::Error) -> GraphError {
+    GraphError::Transport(error.without_url().to_string())
+}
+
 #[async_trait]
 impl GraphApi for HttpGraphApi {
     async fn call(&self, request: GraphRequest) -> Result<Value, GraphError> {
@@ -136,15 +159,9 @@ impl GraphApi for HttpGraphApi {
         if let Some(body) = &request.body {
             builder = builder.json(body);
         }
-        let response = builder
-            .send()
-            .await
-            .map_err(|e| GraphError::Transport(e.to_string()))?;
+        let response = builder.send().await.map_err(transport_error)?;
         let status = response.status();
-        let body: Value = response
-            .json()
-            .await
-            .map_err(|e| GraphError::Transport(e.to_string()))?;
+        let body: Value = response.json().await.map_err(transport_error)?;
         if status.is_success() {
             return Ok(body);
         }
@@ -159,5 +176,36 @@ impl GraphApi for HttpGraphApi {
                 "unexpected http {status} without a Graph error body"
             ))),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SENTINEL: &str = "SENTINEL-SECRET-VALUE";
+
+    fn request() -> GraphRequest {
+        GraphRequest::new(GraphMethod::Post, "/1000/messages", SENTINEL)
+            .query("appsecret_proof", SENTINEL)
+            .json(serde_json::json!({ "text": SENTINEL }))
+    }
+
+    #[test]
+    fn debug_output_redacts_token_query_values_and_body() {
+        let debug = format!("{:?}", request());
+        assert!(!debug.contains(SENTINEL), "{debug}");
+        assert!(debug.contains("/1000/messages"));
+        assert!(debug.contains("appsecret_proof"));
+    }
+
+    #[tokio::test]
+    async fn transport_errors_do_not_include_the_url_query_or_token() {
+        // Nothing listens on port 1: the connection is refused.
+        let api = HttpGraphApi::new(format!("http://127.0.0.1:1/{SENTINEL}"));
+        let error = api.call(request()).await.unwrap_err();
+        assert!(matches!(error, GraphError::Transport(_)), "{error:?}");
+        assert!(!error.to_string().contains(SENTINEL), "{error}");
+        assert!(!format!("{error:?}").contains(SENTINEL), "{error:?}");
     }
 }

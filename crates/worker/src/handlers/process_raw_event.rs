@@ -13,18 +13,19 @@ use dmchat_db::{
     raw_event::{self, RawEventStatus},
 };
 use dmchat_jobs::Job;
+use sqlx::PgConnection;
 
 use crate::{Outcome, WorkerContext};
 
-pub async fn handle(ctx: &WorkerContext, job: &Job) -> Result<Outcome> {
+pub async fn handle(ctx: &WorkerContext, conn: &mut PgConnection, job: &Job) -> Result<Outcome> {
     let raw_event_id = job
         .payload
         .get("raw_event_id")
         .and_then(|v| v.as_i64())
         .context("payload has no raw_event_id")?;
 
-    let mut tx = ctx.pool.begin().await?;
-    let Some(event) = raw_event::find(&mut *tx, raw_event_id).await? else {
+    // Row lock: a second handler of the same delivery waits, then sees it handled.
+    let Some(event) = raw_event::find_for_update(&mut *conn, raw_event_id).await? else {
         tracing::warn!(raw_event_id, "raw event no longer exists");
         return Ok(Outcome::Done);
     };
@@ -36,15 +37,23 @@ pub async fn handle(ctx: &WorkerContext, job: &Job) -> Result<Outcome> {
     let entries = match webhook::entries(&event.payload) {
         Ok(entries) => entries,
         Err(error) => {
-            tracing::warn!(raw_event_id, %error, "dropping unparseable delivery");
+            tracing::warn!(raw_event_id, %error, "dropping a delivery that is not an Instagram delivery");
             Vec::new()
         }
     };
+    let entries: Vec<_> = entries
+        .into_iter()
+        .filter_map(|entry| {
+            entry
+                .map_err(|error| tracing::warn!(raw_event_id, %error, "skipping a malformed entry"))
+                .ok()
+        })
+        .collect();
 
     let mut routed = 0;
     for entry in &entries {
         let route = account::find_route(
-            &mut *tx,
+            &mut *conn,
             ChannelKind::Instagram.as_str(),
             &entry.channel_account_id,
         )
@@ -73,7 +82,6 @@ pub async fn handle(ctx: &WorkerContext, job: &Job) -> Result<Outcome> {
     } else {
         RawEventStatus::Dropped
     };
-    raw_event::mark(&mut *tx, raw_event_id, status, ctx.clock.now()).await?;
-    tx.commit().await?;
+    raw_event::mark(&mut *conn, raw_event_id, status, ctx.clock.now()).await?;
     Ok(Outcome::Done)
 }
