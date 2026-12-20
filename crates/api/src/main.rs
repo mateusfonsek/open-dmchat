@@ -1,0 +1,61 @@
+use std::sync::Arc;
+
+use anyhow::{Context, Result};
+use dmchat_api::{ApiConfig, AppState};
+use dmchat_jobs::SystemClock;
+use tracing_subscriber::EnvFilter;
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    // A local `.env` file is optional; real environment variables win.
+    let _ = dotenvy::dotenv();
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
+        )
+        .init();
+
+    let config = ApiConfig::from_env()?;
+    let pool = dmchat_db::connect(config.database_url.expose())
+        .await
+        .context("connecting to the database")?;
+    dmchat_db::migrate(&pool)
+        .await
+        .context("running migrations")?;
+
+    let app = dmchat_api::router(AppState {
+        pool,
+        clock: Arc::new(SystemClock),
+        webhook: Arc::new(config.webhook),
+    });
+    let listener = tokio::net::TcpListener::bind(config.bind_addr)
+        .await
+        .with_context(|| format!("binding {}", config.bind_addr))?;
+    tracing::info!(addr = %config.bind_addr, "api listening");
+    axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown_signal())
+        .await?;
+    Ok(())
+}
+
+/// Resolves on Ctrl-C or SIGTERM (sent by container runtimes on stop).
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    #[cfg(unix)]
+    let terminate = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut signal) => {
+                signal.recv().await;
+            }
+            Err(_) => std::future::pending::<()>().await,
+        }
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+    tokio::select! {
+        _ = ctrl_c => {}
+        _ = terminate => {}
+    }
+}

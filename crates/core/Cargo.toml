@@ -1,0 +1,11 @@
+[package]
+name = "dmchat-core"
+description = "Pure domain types and policies of DMChat (no I/O)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,29 @@
+[package]
+name = "dmchat-test-support"
+description = "Test harness for DMChat end-to-end backend tests (see docs/testing.md)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+async-trait.workspace = true
+axum.workspace = true
+chrono.workspace = true
+dmchat-api.workspace = true
+dmchat-channel-instagram.workspace = true
+dmchat-db.workspace = true
+dmchat-jobs.workspace = true
+dmchat-worker.workspace = true
+http-body-util.workspace = true
+serde_json.workspace = true
+sqlx.workspace = true
+tower.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true
+
+[lints]
+workspace = true

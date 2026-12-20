@@ -1,0 +1,10 @@
+//! The Instagram channel (Instagram API with Unified Login, ADR-0007).
+//!
+//! - [`signature`]: `X-Hub-Signature-256` verification of webhook deliveries.
+//! - [`webhook`]: splitting a delivery into per-account entries.
+//! - [`graph`]: the [`graph::GraphApi`] trait every Graph API call goes
+//!   through, and its HTTP implementation. Tests replace it with a fake.
+
+pub mod graph;
+pub mod signature;
+pub mod webhook;

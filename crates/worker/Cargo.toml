@@ -1,0 +1,29 @@
+[package]
+name = "dmchat-worker"
+description = "DMChat background worker: job consumers."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "worker"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+chrono.workspace = true
+dmchat-channel-instagram.workspace = true
+dmchat-channel-sdk.workspace = true
+dmchat-db.workspace = true
+dmchat-jobs.workspace = true
+dotenvy.workspace = true
+serde_json.workspace = true
+sqlx.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[lints]
+workspace = true
