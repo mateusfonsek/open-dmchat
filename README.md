@@ -32,7 +32,9 @@ Generate a private 32-byte instance key with `openssl rand -hex 32` for
 system-user grant and the permissions in [ADR-0007](docs/adr/0007-instagram-api-with-unified-login.md).
 
 Serve `web/dist` (built with `npm run build` in `web/`) and reverse proxy
-`/api` on the same origin. Set `PUBLIC_URL` to that origin, for example
+both `/api/*` and `/webhooks/instagram` to the `api` container on the same
+origin. Forward both GET verification requests and POST deliveries to the
+webhook route. Set `PUBLIC_URL` to that origin, for example
 `https://app.example.com`, and register its exact `/api/auth/callback` URL
 with Meta. Keep `COOKIE_SECURE=true` (default). Only local HTTP development
 accepts `false`. The Vite proxy uses `http://localhost:5173/api/auth/callback`.
