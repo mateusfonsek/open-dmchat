@@ -32,6 +32,17 @@ async fn subscribes_every_page_and_keeps_credentials_server_side(pool: PgPool) {
         .respond(Get, "/101", json!({"username":"sample_101"}))
         .respond(Post, "/101/subscribed_apps", json!({"success":true}));
     let cookie = app.sign_in("portfolio", &["102"]).await;
+    let digest: Vec<u8> = sqlx::query_scalar("SELECT id_hash FROM session")
+        .fetch_one(&app.pool)
+        .await
+        .unwrap();
+    let id = cookie.strip_prefix("session=").unwrap();
+    let expected: Vec<u8> = sqlx::query_scalar("SELECT sha256($1)")
+        .bind(id.as_bytes())
+        .fetch_one(&app.pool)
+        .await
+        .unwrap();
+    assert_eq!(digest, expected);
     let accounts = list(&app, &cookie).await;
     assert_eq!(accounts.as_array().unwrap().len(), 2);
     assert_eq!(accounts[1]["picture"], "https://example.com/102.jpg");
@@ -81,6 +92,13 @@ async fn reuses_accounts_disconnects_omissions_and_respects_latest_business(pool
     assert_eq!(current[1]["id"], original[1]["id"]);
     assert_eq!(app.graph.calls_to(Post, "/101/subscribed_apps").len(), 2);
     let latest = app.sign_in("b", &["102"]).await;
+    assert_eq!(list(&app, &first).await, json!([original[0]]));
+    assert_eq!(
+        app.with_cookie("GET", &path(&original[1]), &first)
+            .await
+            .status,
+        404
+    );
     app.sign_in("a", &[]).await;
     assert_eq!(list(&app, &latest).await, json!([original[1]]));
     sqlx::query("UPDATE business_connection SET status='broken' WHERE client_business_id='b'")

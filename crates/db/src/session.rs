@@ -69,16 +69,17 @@ pub async fn sign_in(
     .bind(&ids)
     .execute(&mut *tx)
     .await?;
-    sqlx::query("DELETE FROM session WHERE id=$1 OR expires_at <= $2")
-        .bind(previous)
+    sqlx::query("DELETE FROM session WHERE id_hash=sha256($1) OR expires_at <= $2")
+        .bind(previous.map(|id| id.to_string().into_bytes()))
         .bind(now)
         .execute(&mut *tx)
         .await?;
     let session = Uuid::new_v4();
-    sqlx::query("INSERT INTO session (id,account_ids,expires_at) VALUES ($1,$2,$3)")
-        .bind(session)
+    sqlx::query("INSERT INTO session (id_hash,account_ids,expires_at,business_connection_id) VALUES (sha256($1),$2,$3,$4)")
+        .bind(session.to_string().as_bytes())
         .bind(ids)
         .bind(expires)
+        .bind(connection)
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
@@ -90,16 +91,27 @@ pub async fn grants(
     id: Uuid,
     now: DateTime<Utc>,
 ) -> sqlx::Result<Option<Vec<Uuid>>> {
-    sqlx::query_scalar("SELECT account_ids FROM session WHERE id=$1 AND expires_at>$2")
-        .bind(id)
-        .bind(now)
-        .fetch_optional(pool)
-        .await
+    // A single sign-in grants every listed Account through the same connection.
+    // Preserve grant order and same-business disconnections, including empty sets.
+    let mut tx = identity_transaction(pool).await?;
+    let ids = sqlx::query_scalar(
+        "SELECT ARRAY(
+             SELECT c.account_id FROM unnest(s.account_ids) WITH ORDINALITY AS g(id, position)
+             JOIN channel_account c ON c.account_id=g.id
+             WHERE c.business_connection_id=s.business_connection_id ORDER BY g.position
+         ) FROM session s WHERE s.id_hash=sha256($1) AND s.expires_at>$2",
+    )
+    .bind(id.to_string().as_bytes())
+    .bind(now)
+    .fetch_optional(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(ids)
 }
 
 pub async fn sign_out(pool: &PgPool, id: Uuid) -> sqlx::Result<()> {
-    sqlx::query("DELETE FROM session WHERE id=$1")
-        .bind(id)
+    sqlx::query("DELETE FROM session WHERE id_hash=sha256($1)")
+        .bind(id.to_string().as_bytes())
         .execute(pool)
         .await?;
     Ok(())
