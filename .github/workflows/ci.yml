@@ -63,3 +63,11 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
+
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 scripts/check-env-docs.py
+      - name: Build images and exercise the self-hosted stack
+        run: sh scripts/test-self-host.sh
