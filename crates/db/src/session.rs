@@ -37,18 +37,28 @@ pub async fn sign_in(
     .await?;
     let mut ids = Vec::new();
     for account in shared {
-        let id:Uuid=sqlx::query_scalar(
+        let id: Uuid = sqlx::query_scalar(
             "INSERT INTO account (id) VALUES (coalesce(
                 (SELECT account_id FROM channel_account WHERE channel='instagram' AND external_id=$1),
                 gen_random_uuid()))
-             ON CONFLICT (id) DO UPDATE SET status='active' RETURNING id")
-            .bind(&account.external_id).fetch_one(&mut *tx).await?;
+             ON CONFLICT (id) DO UPDATE SET status='active' RETURNING id",
+        )
+        .bind(&account.external_id)
+        .fetch_one(&mut *tx)
+        .await?;
         sqlx::query(
             "INSERT INTO channel_account (id,account_id,channel,external_id,username,picture,business_connection_id,subscribed_at)
              VALUES (gen_random_uuid(),$1,'instagram',$2,$3,$4,$5,$6)
-             ON CONFLICT (account_id) DO UPDATE SET username=$3,picture=$4,business_connection_id=$5,subscribed_at=$6")
-            .bind(id).bind(&account.external_id).bind(&account.username).bind(&account.picture)
-            .bind(connection).bind(now).execute(&mut *tx).await?;
+             ON CONFLICT (account_id) DO UPDATE SET username=$3,picture=$4,business_connection_id=$5,subscribed_at=$6",
+        )
+        .bind(id)
+        .bind(&account.external_id)
+        .bind(&account.username)
+        .bind(&account.picture)
+        .bind(connection)
+        .bind(now)
+        .execute(&mut *tx)
+        .await?;
         ids.push(id);
     }
     sqlx::query(

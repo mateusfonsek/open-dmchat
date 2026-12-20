@@ -267,12 +267,21 @@ impl TestApp {
             .execute(&mut *tx)
             .await
             .unwrap();
+        let business = format!("seed-{ig_account_id}");
+        let encrypted = dmchat_db::token::TokenKey::new([42; 32])
+            .encrypt(&business, "synthetic-grant")
+            .unwrap();
+        let connection = Uuid::new_v4();
+        sqlx::query("INSERT INTO business_connection (id,client_business_id,encrypted_token,status) VALUES ($1,$2,$3,'ok')")
+            .bind(connection).bind(business).bind(encrypted).execute(&mut *tx).await.unwrap();
         sqlx::query(
-            "INSERT INTO channel_account (id, account_id, channel, external_id) VALUES ($1, $2, 'instagram', $3)",
+            "INSERT INTO channel_account (id, account_id, channel, external_id, username, business_connection_id, subscribed_at)
+             VALUES ($1, $2, 'instagram', $3, $4, $5, $6)",
         )
         .bind(seeded.channel_account_id)
         .bind(seeded.account_id)
         .bind(ig_account_id)
+        .bind(format!("sample_{ig_account_id}")).bind(connection).bind(self.clock_now())
         .execute(&mut *tx)
         .await
         .unwrap();

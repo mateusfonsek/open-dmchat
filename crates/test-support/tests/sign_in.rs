@@ -198,3 +198,35 @@ async fn rls_filters_unqualified_reads_and_writes(pool: PgPool) {
     );
     tx.rollback().await.unwrap();
 }
+
+#[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
+async fn failed_subscription_does_not_replace_the_grant_or_leak_errors(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let original = app.sign_in("a", &["101"]).await;
+    let before = list(&app, &original).await;
+    app.graph
+        .respond(
+            Get,
+            "/oauth/access_token",
+            json!({"access_token":"sensitive-value"}),
+        )
+        .respond(Get, "/me", json!({"client_business_id":"a"}))
+        .respond(
+            Get,
+            "/me/assigned_instagram_accounts",
+            json!({"data":[{"id":"102","username":"sample_102"}]}),
+        )
+        .respond(Get, "/102", json!({"username":"sample_102"}))
+        .fail(
+            Post,
+            "/102/subscribed_apps",
+            dmchat_test_support::graph_error(10, None),
+        );
+    let (uri, cookie) = app.start_sign_in().await;
+    let response = app
+        .with_cookie("GET", &uri, &format!("{cookie}; {original}"))
+        .await;
+    assert_eq!(response.headers["location"], "/?signin=failed");
+    assert!(!format!("{response:?}").contains("sensitive-value"));
+    assert_eq!(list(&app, &original).await, before);
+}

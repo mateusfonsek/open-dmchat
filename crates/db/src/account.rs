@@ -1,6 +1,6 @@
 //! Accounts and their channel accounts.
 
-use sqlx::{Connection, PgConnection};
+use sqlx::{Connection, PgConnection, PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,9 +49,9 @@ pub async fn find_route(
         .await?;
     let row: Option<(Uuid, Uuid, String)> = sqlx::query_as(
         "SELECT a.id,c.id,CASE WHEN b.status='broken' THEN 'disconnected' ELSE a.status END
-    FROM channel_account c JOIN account a ON a.id=c.account_id
-    LEFT JOIN business_connection b ON b.id=c.business_connection_id
-    WHERE c.channel=$1 AND c.external_id=$2",
+           FROM channel_account c JOIN account a ON a.id=c.account_id
+           LEFT JOIN business_connection b ON b.id=c.business_connection_id
+          WHERE c.channel=$1 AND c.external_id=$2",
     )
     .bind(channel)
     .bind(external_id)
@@ -66,8 +66,6 @@ pub async fn find_route(
         },
     ))
 }
-
-use sqlx::{PgPool, Postgres, Transaction};
 
 pub(crate) async fn identity_transaction(
     pool: &PgPool,
