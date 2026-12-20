@@ -27,16 +27,39 @@ jobs:
           --health-timeout 5s
           --health-retries 15
     env:
-      DATABASE_URL: postgres://dmchat:dmchat@localhost:5432/dmchat
+      DATABASE_URL: postgres://dmchat_app:dmchat@localhost:5432/dmchat
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+      - name: Create a test role subject to RLS
+        run: psql postgres://dmchat:dmchat@localhost:5432/dmchat -v ON_ERROR_STOP=1 -f scripts/dev-role.sql
       - name: Format
         run: cargo fmt --all --check
       - name: Lint
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Test
         run: cargo test --workspace
+
+      - name: Check generated UI types
+        run: git diff --exit-code -- web/src/generated
+
+  web:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
