@@ -12,6 +12,14 @@ name = "api"
 path = "src/main.rs"
 
 [dependencies]
+chrono.workspace = true
+hex.workspace = true
+hmac.workspace = true
+serde.workspace = true
+sha2.workspace = true
+uuid.workspace = true
+url.workspace = true
+ts-rs.workspace = true
 anyhow.workspace = true
 axum.workspace = true
 dmchat-channel-instagram.workspace = true

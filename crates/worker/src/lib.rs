@@ -70,6 +70,9 @@ pub async fn run_once(ctx: &WorkerContext) -> Result<Option<Handled>> {
         return Ok(None);
     };
     let mut tx = ctx.pool.begin().await?;
+    if let Some(id) = job.account_id {
+        dmchat_db::account::scope(&mut tx, id).await?;
+    }
     let handled = handlers::dispatch(ctx, &mut tx, &job).await;
     let now = ctx.clock.now();
     let result = match handled {
@@ -95,7 +98,13 @@ pub async fn run_once(ctx: &WorkerContext) -> Result<Option<Handled>> {
         Err(error) => {
             tx.rollback().await?;
             let message = format!("{error:#}");
-            match dmchat_jobs::fail(&ctx.pool, &job, &message, now).await {
+            let mut retry = ctx.pool.begin().await?;
+            if let Some(id) = job.account_id {
+                dmchat_db::account::scope(&mut retry, id).await?;
+            }
+            let failure = dmchat_jobs::fail(&mut *retry, &job, &message, now).await;
+            retry.commit().await?;
+            match failure {
                 Ok(JobStatus::Failed) => {
                     tracing::error!(job_id = job.id, kind = %job.kind, error = %message, "job failed for good");
                     if let Some(interval) = handlers::periodic_interval(&job.kind) {

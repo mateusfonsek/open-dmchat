@@ -154,8 +154,10 @@ impl GraphApi for HttpGraphApi {
         let mut builder = self
             .http
             .request(method, format!("{}{}", self.base_url, request.path))
-            .bearer_auth(&request.access_token)
             .query(&request.query);
+        if !request.access_token.is_empty() {
+            builder = builder.bearer_auth(&request.access_token);
+        }
         if let Some(body) = &request.body {
             builder = builder.json(body);
         }

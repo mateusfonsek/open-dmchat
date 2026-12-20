@@ -1,0 +1,96 @@
+//! System operations over a sign-in's complete grant.
+use crate::account::identity_transaction;
+use chrono::{DateTime, Utc};
+use sqlx::PgPool;
+use uuid::Uuid;
+
+pub struct SharedAccount {
+    pub external_id: String,
+    pub username: String,
+    pub picture: Option<String>,
+}
+
+/// Serialize only the short reconciliation step, after all network I/O.
+/// This also orders concurrent first sign-ins for the same Instagram account
+/// from different businesses.
+pub async fn sign_in(
+    pool: &PgPool,
+    business: &str,
+    ciphertext: &[u8],
+    shared: &[SharedAccount],
+    now: DateTime<Utc>,
+    expires: DateTime<Utc>,
+    previous: Option<Uuid>,
+) -> sqlx::Result<Uuid> {
+    let mut tx = identity_transaction(pool).await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('dmchat:sign-in',0))")
+        .execute(&mut *tx)
+        .await?;
+    let connection: Uuid = sqlx::query_scalar(
+        "INSERT INTO business_connection (id,client_business_id,encrypted_token,status)
+         VALUES (gen_random_uuid(),$1,$2,'ok') ON CONFLICT (client_business_id)
+         DO UPDATE SET encrypted_token=excluded.encrypted_token,status='ok' RETURNING id",
+    )
+    .bind(business)
+    .bind(ciphertext)
+    .fetch_one(&mut *tx)
+    .await?;
+    let mut ids = Vec::new();
+    for account in shared {
+        let id:Uuid=sqlx::query_scalar(
+            "INSERT INTO account (id) VALUES (coalesce(
+                (SELECT account_id FROM channel_account WHERE channel='instagram' AND external_id=$1),
+                gen_random_uuid()))
+             ON CONFLICT (id) DO UPDATE SET status='active' RETURNING id")
+            .bind(&account.external_id).fetch_one(&mut *tx).await?;
+        sqlx::query(
+            "INSERT INTO channel_account (id,account_id,channel,external_id,username,picture,business_connection_id,subscribed_at)
+             VALUES (gen_random_uuid(),$1,'instagram',$2,$3,$4,$5,$6)
+             ON CONFLICT (account_id) DO UPDATE SET username=$3,picture=$4,business_connection_id=$5,subscribed_at=$6")
+            .bind(id).bind(&account.external_id).bind(&account.username).bind(&account.picture)
+            .bind(connection).bind(now).execute(&mut *tx).await?;
+        ids.push(id);
+    }
+    sqlx::query(
+        "UPDATE account a SET status='disconnected' FROM channel_account c
+        WHERE a.id=c.account_id AND c.business_connection_id=$1 AND NOT (a.id=ANY($2))",
+    )
+    .bind(connection)
+    .bind(&ids)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query("DELETE FROM session WHERE id=$1 OR expires_at <= $2")
+        .bind(previous)
+        .bind(now)
+        .execute(&mut *tx)
+        .await?;
+    let session = Uuid::new_v4();
+    sqlx::query("INSERT INTO session (id,account_ids,expires_at) VALUES ($1,$2,$3)")
+        .bind(session)
+        .bind(ids)
+        .bind(expires)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(session)
+}
+
+pub async fn grants(
+    pool: &PgPool,
+    id: Uuid,
+    now: DateTime<Utc>,
+) -> sqlx::Result<Option<Vec<Uuid>>> {
+    sqlx::query_scalar("SELECT account_ids FROM session WHERE id=$1 AND expires_at>$2")
+        .bind(id)
+        .bind(now)
+        .fetch_optional(pool)
+        .await
+}
+
+pub async fn sign_out(pool: &PgPool, id: Uuid) -> sqlx::Result<()> {
+    sqlx::query("DELETE FROM session WHERE id=$1")
+        .bind(id)
+        .execute(pool)
+        .await?;
+    Ok(())
+}

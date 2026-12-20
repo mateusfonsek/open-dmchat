@@ -203,6 +203,10 @@ pub async fn claim(
     now: DateTime<Utc>,
     lease: Duration,
 ) -> sqlx::Result<Option<Job>> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("SET LOCAL app.queue_claim = 'on'")
+        .execute(&mut *tx)
+        .await?;
     let row: Option<Row> = sqlx::query_as(&format!(
         "UPDATE job SET status = 'running', locked_until = $2, claim_id = gen_random_uuid(),
                         updated_at = $1
@@ -222,8 +226,9 @@ pub async fn claim(
     ))
     .bind(now)
     .bind(now + lease)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await?;
+    tx.commit().await?;
     Ok(row.map(Into::into))
 }
 

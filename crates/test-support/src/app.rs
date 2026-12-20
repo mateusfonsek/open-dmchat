@@ -175,9 +175,12 @@ impl TestApp {
             account_id: Uuid::new_v4(),
             channel_account_id: Uuid::new_v4(),
         };
+        let mut tx = dmchat_db::account::begin(&self.pool, seeded.account_id)
+            .await
+            .unwrap();
         sqlx::query("INSERT INTO account (id) VALUES ($1)")
             .bind(seeded.account_id)
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await
             .unwrap();
         sqlx::query(
@@ -186,19 +189,24 @@ impl TestApp {
         .bind(seeded.channel_account_id)
         .bind(seeded.account_id)
         .bind(ig_account_id)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await
         .unwrap();
+        tx.commit().await.unwrap();
         seeded
     }
 
     /// Marks an Account as disconnected.
     pub async fn disconnect_account(&self, account_id: Uuid) {
-        sqlx::query("UPDATE account SET status = 'disconnected' WHERE id = $1")
-            .bind(account_id)
-            .execute(&self.pool)
+        let mut tx = dmchat_db::account::begin(&self.pool, account_id)
             .await
             .unwrap();
+        sqlx::query("UPDATE account SET status = 'disconnected' WHERE id = $1")
+            .bind(account_id)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
     }
 
     /// Every stored webhook delivery, oldest first.
