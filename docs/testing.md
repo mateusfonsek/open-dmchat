@@ -102,7 +102,9 @@ the start and callback routes, and returns a cookie for
 For Account data, check session membership before calling
 `dmchat_db::account::begin(pool, id)`. This sets `app.account_id` for one
 transaction. Use an explicit Account predicate as well. The queue claims
-across Accounts in its own transaction. Webhook routing and sign-in
+across Accounts in its own transaction. System handlers can call
+`dmchat_jobs::enqueue_for_account(conn, account_id, job, now)` inside their
+transaction to schedule Account work and retain the parent claim. Webhook routing and sign-in
 reconciliation have separate system scopes. Raw deliveries, sessions and
 Business connections are system data.
 

@@ -1,6 +1,6 @@
 use chrono::{DateTime, Duration, Utc};
 use serde_json::Value;
-use sqlx::{FromRow, PgExecutor, PgPool, Postgres, Transaction};
+use sqlx::{Connection, FromRow, PgConnection, PgExecutor, PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 /// Attempts before a job is marked failed.
@@ -156,6 +156,31 @@ pub async fn enqueue(
     .bind(now)
     .fetch_one(&mut **tx)
     .await
+}
+
+/// System handlers can fan out to an Account inside their existing transaction.
+/// Limit visibility to the destination during enqueue, then restore system
+/// scope before completing the parent claim. Errors roll back the savepoint.
+pub async fn enqueue_for_account(
+    conn: &mut PgConnection,
+    account_id: Uuid,
+    job: NewJob,
+    now: DateTime<Utc>,
+) -> sqlx::Result<i64> {
+    let mut tx = conn.begin().await?;
+    sqlx::query(
+        "SELECT set_config('app.account_id',$1,true)
+                 WHERE nullif(current_setting('app.account_id',true),'') IS NULL",
+    )
+    .bind(account_id.to_string())
+    .fetch_one(&mut *tx)
+    .await?;
+    let id = enqueue(&mut tx, job.account(account_id), now).await?;
+    sqlx::query("SET LOCAL app.account_id = ''")
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(id)
 }
 
 /// Inserts a system job of `kind`, due at `run_at`, unless one is already
