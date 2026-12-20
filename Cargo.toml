@@ -1,0 +1,48 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "AGPL-3.0-or-later"
+publish = false
+
+[workspace.dependencies]
+# Internal crates
+dmchat-core = { path = "crates/core" }
+dmchat-flow-engine = { path = "crates/flow-engine" }
+dmchat-content = { path = "crates/content" }
+dmchat-channel-sdk = { path = "crates/channel-sdk" }
+dmchat-channel-instagram = { path = "crates/channel-instagram" }
+dmchat-db = { path = "crates/db" }
+dmchat-jobs = { path = "crates/jobs" }
+dmchat-api = { path = "crates/api" }
+dmchat-worker = { path = "crates/worker" }
+dmchat-test-support = { path = "crates/test-support" }
+
+# External crates
+anyhow = "1"
+async-trait = "0.1"
+axum = "0.8"
+chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
+dotenvy = "0.15"
+hex = "0.4"
+hmac = "0.12"
+http-body-util = "0.1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+sqlx = { version = "0.8", default-features = false, features = ["chrono", "json", "macros", "migrate", "postgres", "runtime-tokio", "tls-rustls", "uuid"] }
+subtle = "2"
+thiserror = "2"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "time"] }
+tower = { version = "0.5", features = ["util"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+uuid = { version = "1", features = ["serde", "v4"] }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
