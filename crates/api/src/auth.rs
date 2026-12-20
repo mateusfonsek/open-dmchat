@@ -137,7 +137,7 @@ async fn finish(app: &AppState, code: &str, previous: Option<Uuid>) -> Result<Uu
         code,
     )
     .await
-    .map_err(|_| tracing::warn!("Graph sign-in failed"))?;
+    .map_err(|error| tracing::warn!(%error,"Graph sign-in failed"))?;
     let encrypted = app
         .login
         .key

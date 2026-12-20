@@ -24,14 +24,75 @@ pub fn authorize(app: &str, config: &str, redirect: &str, state: &str) -> Url {
     .expect("fixed authorization URL")
 }
 
-fn malformed() -> GraphError {
-    GraphError::Transport("invalid sign-in response".into())
+/// Only fixed diagnostic messages cross into logs. Graph may echo credentials
+/// or personal data in an otherwise useful error description.
+#[derive(Debug, thiserror::Error)]
+#[error("{step}: {reason} (HTTP {status:?}, code {code:?}, subcode {subcode:?})")]
+pub struct LoginFailure {
+    step: &'static str,
+    reason: &'static str,
+    status: Option<u16>,
+    code: Option<i64>,
+    subcode: Option<i64>,
 }
+
+impl LoginFailure {
+    fn new(step: &'static str, reason: &'static str) -> Self {
+        Self {
+            step,
+            reason,
+            status: None,
+            code: None,
+            subcode: None,
+        }
+    }
+
+    fn graph(step: &'static str, error: GraphError) -> Self {
+        let GraphError::Api {
+            http_status,
+            code,
+            subcode,
+            message,
+        } = error
+        else {
+            return Self::new(step, "Graph transport failure");
+        };
+        let message = message.to_ascii_lowercase();
+        let reason = match code {
+            _ if message.contains("redirect_uri") || message.contains("redirect uri") => {
+                "check redirect URI"
+            }
+            _ if message.contains("config_id") => "check login configuration ID",
+            10 | 200..=299 => "check login configuration permissions",
+            190 => "invalid access token",
+            100 => "invalid request parameter",
+            _ => "Graph rejected the request",
+        };
+        Self {
+            step,
+            reason,
+            status: Some(http_status),
+            code: Some(code),
+            subcode,
+        }
+    }
+}
+
+const EXCHANGE: &str = "code exchange";
+const BUSINESS: &str = "/me";
+const ASSIGNED: &str = "assigned_instagram_accounts";
+const SUBSCRIBE: &str = "subscribed_apps";
+
 async fn call<T: DeserializeOwned>(
     api: &dyn GraphApi,
+    step: &'static str,
     request: GraphRequest,
-) -> Result<T, GraphError> {
-    serde_json::from_value(api.call(request).await?).map_err(|_| malformed())
+) -> Result<T, LoginFailure> {
+    let body = api
+        .call(request)
+        .await
+        .map_err(|e| LoginFailure::graph(step, e))?;
+    serde_json::from_value(body).map_err(|_| LoginFailure::new(step, "invalid response"))
 }
 
 #[derive(Deserialize)]
@@ -89,11 +150,12 @@ pub async fn sign_in(
     secret: &str,
     redirect: &str,
     code: &str,
-) -> Result<Grant, GraphError> {
+) -> Result<Grant, LoginFailure> {
     let Exchange {
         access_token: token,
     } = call(
         api,
+        EXCHANGE,
         GraphRequest::new(Get, "/oauth/access_token", "")
             .query("client_id", app)
             .query("client_secret", secret)
@@ -102,17 +164,18 @@ pub async fn sign_in(
     )
     .await?;
     if token.is_empty() {
-        return Err(malformed());
+        return Err(LoginFailure::new(EXCHANGE, "empty access token"));
     }
     let Business {
         client_business_id: business,
     } = call(
         api,
+        BUSINESS,
         GraphRequest::new(Get, "/me", &token).query("fields", "client_business_id"),
     )
     .await?;
     if business.is_empty() {
-        return Err(malformed());
+        return Err(LoginFailure::new(BUSINESS, "missing business ID"));
     }
     let mut accounts = Vec::new();
     let mut after = None;
@@ -123,25 +186,27 @@ pub async fn sign_in(
         if let Some(cursor) = after {
             request = request.query("after", cursor);
         }
-        let page: Page = call(api, request).await?;
+        let page: Page = call(api, ASSIGNED, request).await?;
         for Assigned { id, username } in page.data {
             if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) {
-                return Err(malformed());
+                return Err(LoginFailure::new(ASSIGNED, "invalid Instagram account ID"));
             }
             let profile: Profile = call(
                 api,
+                "profile picture",
                 GraphRequest::new(Get, format!("/{id}"), &token)
                     .query("fields", "username,profile_picture_url"),
             )
             .await?;
             let subscription: Subscription = call(
                 api,
+                SUBSCRIBE,
                 GraphRequest::new(Post, format!("/{id}/subscribed_apps"), &token)
                     .query("subscribed_fields", SUBSCRIPTIONS),
             )
             .await?;
             if !subscription.success {
-                return Err(malformed());
+                return Err(LoginFailure::new(SUBSCRIBE, "subscription failed"));
             }
             accounts.push(InstagramAccount {
                 id,
@@ -153,9 +218,12 @@ pub async fn sign_in(
         let Some(paging) = page.paging.filter(|p| p.next.is_some()) else {
             break;
         };
-        let cursor = paging.cursors.ok_or_else(malformed)?.after;
+        let cursor = paging
+            .cursors
+            .ok_or_else(|| LoginFailure::new(ASSIGNED, "missing pagination cursor"))?
+            .after;
         if !cursors.insert(cursor.clone()) {
-            return Err(malformed());
+            return Err(LoginFailure::new(ASSIGNED, "repeated pagination cursor"));
         }
         after = Some(cursor);
     }
@@ -164,4 +232,28 @@ pub async fn sign_in(
         token,
         accounts,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn diagnostics_identify_the_operation_without_echoing_graph_values() {
+        let failure = LoginFailure::graph(
+            SUBSCRIBE,
+            GraphError::Api {
+                http_status: 400,
+                code: 10,
+                subcode: Some(123),
+                message: "permission denied for sensitive-value".into(),
+            },
+        );
+        let log = failure.to_string();
+        for detail in ["subscribed_apps", "permissions", "400", "10", "123"] {
+            assert!(log.contains(detail));
+        }
+        assert!(!log.contains("sensitive-value"));
+        assert!(!format!("{failure:?}").contains("sensitive-value"));
+    }
 }
