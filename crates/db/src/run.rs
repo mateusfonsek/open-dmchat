@@ -270,9 +270,10 @@ pub async fn is_our_send(
     .await
 }
 
-/// Whether the contact has outbound messages not yet recorded as sent or
-/// failed: one of them may be on its way, and its echo may arrive before its
-/// platform message id is recorded.
+/// Whether the contact has direct messages (private replies included) not
+/// yet recorded as sent or failed: one of them may be on its way, and its
+/// echo may arrive before its platform message id is recorded. Comment
+/// actions (like, public reply) produce no echo and are ignored.
 pub async fn has_unsettled_outbound(
     conn: &mut PgConnection,
     account_id: Uuid,
@@ -281,6 +282,7 @@ pub async fn has_unsettled_outbound(
     sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM outbound_message
                          WHERE account_id = $1 AND contact_id = $2
+                           AND kind IN ('private_reply', 'message')
                            AND status NOT IN ('sent', 'failed'))",
     )
     .bind(account_id)

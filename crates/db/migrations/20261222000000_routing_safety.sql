@@ -44,7 +44,7 @@ CREATE POLICY message_event_scope ON message_event
 CREATE INDEX outbound_message_platform_idx ON outbound_message (account_id, platform_message_id)
     WHERE platform_message_id IS NOT NULL;
 -- Unsettled sends of a contact (an echo may arrive before its send is recorded).
-CREATE INDEX outbound_message_contact_pending_idx ON outbound_message (account_id, contact_id)
-    WHERE status = 'pending';
+CREATE INDEX outbound_message_contact_unsettled_idx ON outbound_message (account_id, contact_id)
+    WHERE status NOT IN ('sent', 'failed');
 -- Runs per contact per hour (loop guard).
 CREATE INDEX run_contact_idx ON run (account_id, contact_id, created_at DESC);
