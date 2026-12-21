@@ -181,17 +181,24 @@ pub(crate) fn db_error(error: sqlx::Error) -> StatusCode {
     StatusCode::INTERNAL_SERVER_ERROR
 }
 
-/// Checks that the session cookie grants `account_id`: 401 without a valid
-/// session, 404 when the Account is not granted (its existence is not revealed).
-pub(crate) async fn require_account(
+/// Checks that the session cookie grants `account_id` and returns the
+/// Account's scoped transaction, in which the grant stays valid (the channel
+/// account cannot be reassigned until it ends). 401 without a valid session,
+/// 404 when the Account is not granted (its existence is not revealed).
+/// Commit it before calling Meta.
+pub(crate) async fn authorize(
     app: &AppState,
     headers: &HeaderMap,
     account_id: Uuid,
-) -> Result<(), StatusCode> {
-    if grants(app, headers).await?.contains(&account_id) {
-        Ok(())
-    } else {
-        Err(StatusCode::NOT_FOUND)
+) -> Result<sqlx::Transaction<'static, sqlx::Postgres>, StatusCode> {
+    let id = cookie(headers, "session").ok_or(StatusCode::UNAUTHORIZED)?;
+    match session::authorize(&app.pool, id, account_id, app.clock.now())
+        .await
+        .map_err(db_error)?
+    {
+        session::Access::Granted(tx) => Ok(tx),
+        session::Access::NotGranted => Err(StatusCode::NOT_FOUND),
+        session::Access::NoSession => Err(StatusCode::UNAUTHORIZED),
     }
 }
 

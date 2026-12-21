@@ -137,8 +137,11 @@ async fn record_comment(
     comment: &CommentCreated,
 ) -> Result<()> {
     let now = ctx.clock.now();
+    // A redelivered comment must not touch the contact: upsert it in a
+    // savepoint and roll that back when the comment was already recorded.
+    let mut attempt = tx.begin().await?;
     let contact_id = contact::upsert_from_inbound(
-        tx,
+        &mut attempt,
         route.account_id,
         route.channel_account_id,
         &comment.from_id,
@@ -147,7 +150,7 @@ async fn record_comment(
     )
     .await?;
     let recorded = inbound::insert_comment(
-        tx,
+        &mut attempt,
         route.account_id,
         NewComment {
             channel_account_id: route.channel_account_id,
@@ -160,6 +163,11 @@ async fn record_comment(
         now,
     )
     .await?;
+    if recorded.is_some() {
+        attempt.commit().await?;
+    } else {
+        attempt.rollback().await?;
+    }
     let Some(comment_event_id) = recorded else {
         tracing::debug!(account_id = %route.account_id, "duplicate comment delivery");
         return Ok(());

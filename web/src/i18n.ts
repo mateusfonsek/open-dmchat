@@ -56,6 +56,8 @@ export const messages = {
 		saved: "Draft saved.",
 		activated: "Active: matching comments now get the link.",
 		fix: "Some fields need attention.",
+		conflict:
+			"This automation was changed somewhere else. Reload to see the latest version.",
 		errors: {
 			required: "Required.",
 			invalid: "Not valid.",
@@ -124,6 +126,8 @@ export const messages = {
 		saved: "Rascunho salvo.",
 		activated: "Ativa: comentários com a palavra-chave já recebem o link.",
 		fix: "Alguns campos precisam de atenção.",
+		conflict:
+			"Esta automação foi alterada em outro lugar. Recarregue para ver a versão mais recente.",
 		errors: {
 			required: "Obrigatório.",
 			invalid: "Inválido.",

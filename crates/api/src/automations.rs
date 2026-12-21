@@ -23,7 +23,7 @@ use uuid::Uuid;
 
 use crate::{
     AppState,
-    auth::{db_error, require_account},
+    auth::{authorize, db_error},
 };
 
 /// Posts offered by the picker.
@@ -61,10 +61,7 @@ async fn recent_media(
     headers: HeaderMap,
     Path(account_id): Path<Uuid>,
 ) -> Result<Json<Vec<MediaItem>>, StatusCode> {
-    require_account(&app, &headers, account_id).await?;
-    let mut tx = dmchat_db::account::begin(&app.pool, account_id)
-        .await
-        .map_err(db_error)?;
+    let mut tx = authorize(&app, &headers, account_id).await?;
     let credentials = dmchat_db::account::credentials(&mut tx, account_id)
         .await
         .map_err(db_error)?
@@ -135,6 +132,8 @@ struct Automation {
     has_unpublished_changes: bool,
     /// The form was saved at least once, so it can be activated.
     draft_saved: bool,
+    /// Incremented by every save; Activate names the revision it publishes.
+    revision: i32,
     #[ts(type = "string")]
     created_at: chrono::DateTime<chrono::Utc>,
 }
@@ -155,6 +154,7 @@ impl From<automation::Automation> for Automation {
             live_version: a.live_version,
             has_unpublished_changes: a.has_unpublished_changes,
             draft_saved: a.draft_flow.is_some(),
+            revision: a.revision,
             created_at: a.created_at,
         }
     }
@@ -261,10 +261,7 @@ async fn list(
     headers: HeaderMap,
     Path(account_id): Path<Uuid>,
 ) -> Result<Json<Vec<Automation>>, StatusCode> {
-    require_account(&app, &headers, account_id).await?;
-    let mut tx = dmchat_db::account::begin(&app.pool, account_id)
-        .await
-        .map_err(db_error)?;
+    let mut tx = authorize(&app, &headers, account_id).await?;
     let rows = automation::list(&mut tx, account_id)
         .await
         .map_err(db_error)?;
@@ -286,10 +283,7 @@ async fn create(
     Path(account_id): Path<Uuid>,
     Json(body): Json<CreateAutomation>,
 ) -> Result<(StatusCode, Json<Automation>), StatusCode> {
-    require_account(&app, &headers, account_id).await?;
-    let mut tx = dmchat_db::account::begin(&app.pool, account_id)
-        .await
-        .map_err(db_error)?;
+    let mut tx = authorize(&app, &headers, account_id).await?;
     let (version, definition) = dmchat_db::template::latest(&mut *tx, &body.template_id)
         .await
         .map_err(db_error)?
@@ -330,10 +324,7 @@ async fn detail(
     headers: HeaderMap,
     Path((account_id, id)): Path<(Uuid, Uuid)>,
 ) -> Result<Json<Automation>, StatusCode> {
-    require_account(&app, &headers, account_id).await?;
-    let mut tx = dmchat_db::account::begin(&app.pool, account_id)
-        .await
-        .map_err(db_error)?;
+    let mut tx = authorize(&app, &headers, account_id).await?;
     let found = automation::find(&mut tx, account_id, id)
         .await
         .map_err(db_error)?
@@ -370,6 +361,8 @@ fn compile(
                 CommentTriggerRow {
                     id: Uuid::nil(),
                     automation_id: Uuid::nil(),
+                    // Assigned by `publish`.
+                    flow_version_id: Uuid::nil(),
                     post_scope: post_scope.into(),
                     media_id,
                     keywords: trigger.keywords,
@@ -407,11 +400,8 @@ async fn save(
     Path((account_id, id)): Path<(Uuid, Uuid)>,
     Json(body): Json<SaveAutomation>,
 ) -> Result<Response, StatusCode> {
-    require_account(&app, &headers, account_id).await?;
-    let mut tx = dmchat_db::account::begin(&app.pool, account_id)
-        .await
-        .map_err(db_error)?;
-    let found = automation::find(&mut tx, account_id, id)
+    let mut tx = authorize(&app, &headers, account_id).await?;
+    let found = automation::find_for_update(&mut tx, account_id, id)
         .await
         .map_err(db_error)?
         .ok_or(StatusCode::NOT_FOUND)?;
@@ -443,16 +433,23 @@ async fn save(
 
 /// Publishes the saved form: a new flow version becomes live together with
 /// its trigger. For a Quick Automation the first publish is called Activate.
+#[derive(Deserialize, TS)]
+#[ts(export, export_to = "../../../web/src/generated/")]
+struct ActivateAutomation {
+    /// The revision the owner saved and wants live; another save since then
+    /// answers 409.
+    revision: i32,
+}
+
 async fn activate(
     State(app): State<AppState>,
     headers: HeaderMap,
     Path((account_id, id)): Path<(Uuid, Uuid)>,
+    Json(body): Json<ActivateAutomation>,
 ) -> Result<Response, StatusCode> {
-    require_account(&app, &headers, account_id).await?;
-    let mut tx = dmchat_db::account::begin(&app.pool, account_id)
-        .await
-        .map_err(db_error)?;
-    let found = automation::find(&mut tx, account_id, id)
+    let mut tx = authorize(&app, &headers, account_id).await?;
+    // Locked before reading: the draft compiled here is the one frozen below.
+    let found = automation::find_for_update(&mut tx, account_id, id)
         .await
         .map_err(db_error)?
         .ok_or(StatusCode::NOT_FOUND)?;
@@ -466,7 +463,7 @@ async fn activate(
         Ok(compiled) => compiled,
         Err(errors) => return Ok(invalid(errors)),
     };
-    if found.draft_flow.as_ref() != Some(&flow) {
+    if found.revision != body.revision || found.draft_flow.as_ref() != Some(&flow) {
         // The form must be saved before it is activated, so what goes live is
         // what the owner last saw validated.
         return Err(StatusCode::CONFLICT);

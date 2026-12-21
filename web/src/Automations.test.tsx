@@ -37,6 +37,7 @@ const draft = {
 	live_version: null,
 	has_unpublished_changes: true,
 	draft_saved: false,
+	revision: 0,
 	created_at: "2030-01-01T00:00:00Z",
 };
 
@@ -67,7 +68,12 @@ function server(override?: (method: string) => Response | undefined) {
 		if (method === "POST" && url.endsWith("/automations"))
 			return json(draft, 201);
 		if (method === "PUT")
-			return json({ ...draft, answers: body.answers, draft_saved: true });
+			return json({
+				...draft,
+				answers: body.answers,
+				draft_saved: true,
+				revision: 1,
+			});
 		if (url.endsWith("/activate"))
 			return json({
 				...draft,
@@ -132,6 +138,7 @@ it("creates the automation, blocks invalid input and activates the link message"
 	expect(calls.at(-1)).toMatchObject({
 		method: "POST",
 		url: "/api/accounts/acc/automations/a1/activate",
+		body: { revision: 1 },
 	});
 	screen.getByText("Active");
 });
@@ -170,4 +177,77 @@ it("shows the server's field errors in Brazilian Portuguese", async () => {
 	fireEvent.click(screen.getByText("Salvar rascunho"));
 	await screen.findByText("Use um link completo com https://.");
 	await waitFor(() => screen.getByText("Alguns campos precisam de atenção."));
+});
+
+it("locks the form while a save is pending, so no edit is confirmed unsaved", async () => {
+	let release: (r: Response) => void = () => {};
+	server();
+	const fetch = globalThis.fetch as ReturnType<typeof vi.fn>;
+	const answer = fetch.getMockImplementation() as (
+		url: string,
+		init?: RequestInit,
+	) => Promise<Response>;
+	fetch.mockImplementation((url: string, init?: RequestInit) =>
+		init?.method === "PUT"
+			? new Promise<Response>((resolve) => {
+					release = resolve;
+				})
+			: answer(url, init),
+	);
+	render(<Automations accountId="acc" t={messages.en} language="en" />);
+	fireEvent.click(await screen.findByText("New Quick Automation"));
+	fireEvent.click(await screen.findByText("Any post"));
+	fireEvent.change(screen.getByLabelText("Keywords"), {
+		target: { value: "link" },
+	});
+	const url = screen.getByLabelText("Link (https://)") as HTMLInputElement;
+	fireEvent.change(url, { target: { value: "https://example.com/a" } });
+	fireEvent.click(screen.getByText("Save draft"));
+
+	await waitFor(() => expect(url.closest("fieldset")?.disabled).toBe(true));
+	expect(
+		(
+			screen
+				.getByLabelText("Keywords")
+				.closest("fieldset") as HTMLFieldSetElement
+		).disabled,
+	).toBe(true);
+
+	release(
+		json({
+			...draft,
+			answers: { ...draft.answers, post_scope: "any" },
+			draft_saved: true,
+			revision: 1,
+		}),
+	);
+	await screen.findByText("Draft saved.");
+	expect(url.closest("fieldset")?.disabled).toBe(false);
+	expect(url.value).toBe("https://example.com/a");
+});
+
+it("reports a save made elsewhere instead of activating it", async () => {
+	server();
+	const fetch = globalThis.fetch as ReturnType<typeof vi.fn>;
+	const answer = fetch.getMockImplementation() as (
+		url: string,
+		init?: RequestInit,
+	) => Promise<Response>;
+	fetch.mockImplementation(async (url: string, init?: RequestInit) =>
+		url.endsWith("/activate") ? json({}, 409) : answer(url, init),
+	);
+	render(<Automations accountId="acc" t={messages.en} language="en" />);
+	fireEvent.click(await screen.findByText("New Quick Automation"));
+	fireEvent.click(await screen.findByText("Any post"));
+	fireEvent.change(screen.getByLabelText("Keywords"), {
+		target: { value: "link" },
+	});
+	fireEvent.change(screen.getByLabelText("Link (https://)"), {
+		target: { value: "https://example.com" },
+	});
+	fireEvent.click(screen.getByText("Activate"));
+	await screen.findByText(
+		"This automation was changed somewhere else. Reload to see the latest version.",
+	);
+	screen.getByText("Draft");
 });

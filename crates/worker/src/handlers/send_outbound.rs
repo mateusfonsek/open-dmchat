@@ -38,6 +38,13 @@ pub async fn handle(ctx: &WorkerContext, conn: &mut PgConnection, job: &Job) -> 
     let credentials = account::credentials(conn, account_id)
         .await?
         .context("Account has no channel account")?;
+    // The channel account stays locked until this job's transaction ends:
+    // the token used below belongs to the Business connection that holds it
+    // now, and a sign-in cannot swap it mid-send.
+    if credentials.channel_account_id != message.channel_account_id {
+        run::mark_failed(conn, account_id, id, None, None, "channel account changed").await?;
+        return Ok(Outcome::Done);
+    }
     if credentials.disconnected {
         run::mark_failed(conn, account_id, id, None, None, "account disconnected").await?;
         return Ok(Outcome::Done);

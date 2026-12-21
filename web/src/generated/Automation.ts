@@ -13,4 +13,8 @@ has_unpublished_changes: boolean,
 /**
  * The form was saved at least once, so it can be activated.
  */
-draft_saved: boolean, created_at: string, };
+draft_saved: boolean, 
+/**
+ * Incremented by every save; Activate names the revision it publishes.
+ */
+revision: number, created_at: string, };

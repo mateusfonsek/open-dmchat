@@ -3,6 +3,9 @@
 -- (ADR-0008), and references other tenant rows through (account_id, id) so a
 -- row can never point into another Account.
 
+-- Lets tenant tables reference a channel account through (account_id, id).
+ALTER TABLE channel_account ADD UNIQUE (account_id, id);
+
 -- Template catalogue (ADR-0010): system data shared by every Account, seeded
 -- from templates/<id>/v<N>.json at startup.
 CREATE TABLE template (
@@ -26,6 +29,8 @@ CREATE TABLE automation (
     draft_flow            jsonb,
     -- The flow version new runs use; NULL until the first publish (Activate).
     live_flow_version_id  uuid,
+    -- Incremented by every save; Activate must name the revision it publishes.
+    revision              integer NOT NULL DEFAULT 0,
     created_at            timestamptz NOT NULL,
     updated_at            timestamptz NOT NULL,
     UNIQUE (account_id, id),
@@ -66,6 +71,9 @@ CREATE TABLE trigger (
     id                uuid PRIMARY KEY,
     account_id        uuid NOT NULL,
     automation_id     uuid NOT NULL,
+    -- The published version this trigger belongs to: a run started by it
+    -- follows exactly this version, even if a publish happens meanwhile.
+    flow_version_id   uuid NOT NULL,
     kind              text NOT NULL CHECK (kind IN ('comment')),
     post_scope        text NOT NULL CHECK (post_scope IN ('specific', 'any')),
     media_id          text,
@@ -74,7 +82,8 @@ CREATE TABLE trigger (
     include_replies   boolean NOT NULL DEFAULT false,
     created_at        timestamptz NOT NULL,
     CHECK ((post_scope = 'specific') = (media_id IS NOT NULL)),
-    FOREIGN KEY (account_id, automation_id) REFERENCES automation (account_id, id) ON DELETE CASCADE
+    FOREIGN KEY (account_id, automation_id) REFERENCES automation (account_id, id) ON DELETE CASCADE,
+    FOREIGN KEY (account_id, flow_version_id) REFERENCES flow_version (account_id, id) ON DELETE CASCADE
 );
 CREATE INDEX trigger_automation_idx ON trigger (account_id, automation_id);
 
@@ -93,12 +102,14 @@ CREATE TABLE contact_identity (
     id                  uuid PRIMARY KEY,
     account_id          uuid NOT NULL,
     contact_id          uuid NOT NULL,
-    channel_account_id  uuid NOT NULL REFERENCES channel_account (id) ON DELETE CASCADE,
+    channel_account_id  uuid NOT NULL,
     external_id         text NOT NULL,
     username            text,
     created_at          timestamptz NOT NULL,
     UNIQUE (account_id, channel_account_id, external_id),
-    FOREIGN KEY (account_id, contact_id) REFERENCES contact (account_id, id) ON DELETE CASCADE
+    FOREIGN KEY (account_id, contact_id) REFERENCES contact (account_id, id) ON DELETE CASCADE,
+    FOREIGN KEY (account_id, channel_account_id)
+        REFERENCES channel_account (account_id, id) ON DELETE CASCADE
 );
 
 CREATE TABLE run (
@@ -147,7 +158,7 @@ CREATE INDEX step_execution_run_idx ON step_execution (account_id, run_id, id);
 CREATE TABLE comment_event (
     id                  uuid PRIMARY KEY,
     account_id          uuid NOT NULL,
-    channel_account_id  uuid NOT NULL REFERENCES channel_account (id) ON DELETE CASCADE,
+    channel_account_id  uuid NOT NULL,
     contact_id          uuid NOT NULL,
     comment_id          text NOT NULL,
     media_id            text NOT NULL,
@@ -160,6 +171,8 @@ CREATE TABLE comment_event (
     UNIQUE (account_id, id),
     UNIQUE (account_id, comment_id),
     FOREIGN KEY (account_id, contact_id) REFERENCES contact (account_id, id) ON DELETE CASCADE,
+    FOREIGN KEY (account_id, channel_account_id)
+        REFERENCES channel_account (account_id, id) ON DELETE CASCADE,
     FOREIGN KEY (account_id, run_id) REFERENCES run (account_id, id) ON DELETE SET NULL (run_id)
 );
 
@@ -167,7 +180,7 @@ CREATE TABLE comment_event (
 CREATE TABLE outbound_message (
     id                   uuid PRIMARY KEY,
     account_id           uuid NOT NULL,
-    channel_account_id   uuid NOT NULL REFERENCES channel_account (id) ON DELETE CASCADE,
+    channel_account_id   uuid NOT NULL,
     contact_id           uuid NOT NULL,
     run_id               uuid,
     node_id              uuid,
@@ -191,6 +204,8 @@ CREATE TABLE outbound_message (
     UNIQUE (account_id, idempotency_key),
     CHECK (kind <> 'private_reply' OR comment_id IS NOT NULL),
     FOREIGN KEY (account_id, contact_id) REFERENCES contact (account_id, id) ON DELETE CASCADE,
+    FOREIGN KEY (account_id, channel_account_id)
+        REFERENCES channel_account (account_id, id) ON DELETE CASCADE,
     FOREIGN KEY (account_id, run_id) REFERENCES run (account_id, id) ON DELETE SET NULL (run_id)
 );
 CREATE INDEX outbound_message_run_idx ON outbound_message (account_id, run_id);

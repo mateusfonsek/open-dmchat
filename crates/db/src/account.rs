@@ -126,8 +126,11 @@ pub struct Credentials {
     pub disconnected: bool,
 }
 
-/// The Account's channel account and its Business connection token. Run
-/// inside the Account's scope.
+/// The Account's channel account and the token of the Business connection
+/// it currently points to. Run inside the Account's scope. The channel
+/// account row is locked (`FOR SHARE`) until the transaction ends, so a
+/// sign-in cannot reassign it to another Business connection while the
+/// caller uses these credentials.
 pub async fn credentials(
     conn: &mut PgConnection,
     account_id: Uuid,
@@ -138,7 +141,8 @@ pub async fn credentials(
            FROM channel_account c
            JOIN account a ON a.id = c.account_id
            JOIN business_connection b ON b.id = c.business_connection_id
-          WHERE c.account_id = $1",
+          WHERE c.account_id = $1
+          FOR SHARE OF c",
     )
     .bind(account_id)
     .fetch_optional(conn)

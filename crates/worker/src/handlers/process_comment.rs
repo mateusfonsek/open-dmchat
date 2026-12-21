@@ -49,7 +49,10 @@ pub async fn handle(ctx: &WorkerContext, conn: &mut PgConnection, job: &Job) -> 
         return Ok(Outcome::Done);
     }
 
+    // One statement: every trigger comes with the version it was published
+    // with, so a publish after this point cannot change what this run sends.
     let triggers = automation::live_comment_triggers(conn, account_id).await?;
+    let versions: Vec<(Uuid, Uuid)> = triggers.iter().map(|t| (t.id, t.flow_version_id)).collect();
     let live: Vec<LiveTrigger> = triggers.into_iter().filter_map(live_trigger).collect();
     let event = Event::Comment(Comment {
         media_id: comment.media_id.clone(),
@@ -60,8 +63,24 @@ pub async fn handle(ctx: &WorkerContext, conn: &mut PgConnection, job: &Job) -> 
         Decision::Record => {
             inbound::mark_comment(conn, account_id, id, "recorded", None).await?;
         }
-        Decision::StartRun { automation_id, .. } => {
-            let run_id = start_run(ctx, conn, account_id, automation_id, &comment).await?;
+        Decision::StartRun {
+            automation_id,
+            trigger_id,
+        } => {
+            let flow_version_id = versions
+                .iter()
+                .find(|(t, _)| *t == trigger_id)
+                .map(|(_, v)| *v)
+                .context("routed to an unknown trigger")?;
+            let run_id = start_run(
+                ctx,
+                conn,
+                account_id,
+                automation_id,
+                flow_version_id,
+                &comment,
+            )
+            .await?;
             inbound::mark_comment(conn, account_id, id, "started_run", run_id).await?;
         }
     }
@@ -89,19 +108,18 @@ fn live_trigger(row: CommentTriggerRow) -> Option<LiveTrigger> {
     })
 }
 
-/// Starts a run of the automation's live flow version for the comment's
-/// contact. Returns `None` when the automation is no longer live.
+/// Starts a run of `flow_version_id`, the version the matching trigger was
+/// published with, for the comment's contact.
 async fn start_run(
     ctx: &WorkerContext,
     conn: &mut PgConnection,
     account_id: Uuid,
     automation_id: Uuid,
+    flow_version_id: Uuid,
     comment: &CommentEvent,
 ) -> Result<Option<Uuid>> {
     let now = ctx.clock.now();
-    let Some((flow_version_id, flow)) =
-        automation::live_flow(conn, account_id, automation_id).await?
-    else {
+    let Some(flow) = automation::flow_version(conn, account_id, flow_version_id).await? else {
         return Ok(None);
     };
     let identity = contact::identity(

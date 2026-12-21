@@ -204,11 +204,23 @@ function Editor({
 				headers: { "content-type": "application/json" },
 				body: JSON.stringify({ toggles: automation.toggles, answers }),
 			});
-			if (res.ok && activate)
-				res = await fetch(`${uri}/activate`, { method: "POST" });
+			if (res.ok && activate) {
+				const saved: Automation = await res.json();
+				// Publishes exactly the revision just saved; a save from
+				// elsewhere in between answers 409 instead.
+				res = await fetch(`${uri}/activate`, {
+					method: "POST",
+					headers: { "content-type": "application/json" },
+					body: JSON.stringify({ revision: saved.revision }),
+				});
+			}
 			if (res.status === 422) {
 				setErrors((await res.json()).errors);
 				setNotice(t.fix);
+				return;
+			}
+			if (res.status === 409) {
+				setNotice(t.conflict);
 				return;
 			}
 			if (!res.ok) throw Error();
@@ -243,7 +255,7 @@ function Editor({
 			</div>
 			<p>{t.templateHint}</p>
 
-			<fieldset>
+			<fieldset disabled={busy}>
 				<legend>{t.whenComment}</legend>
 				<div className="choices">
 					{(["specific", "any"] as const).map((scope) => (
@@ -330,7 +342,7 @@ function Editor({
 				</div>
 			</fieldset>
 
-			<fieldset>
+			<fieldset disabled={busy}>
 				<legend>{t.sendLink}</legend>
 				<p className="hint">{t.sendLinkHint}</p>
 				<div className="field">

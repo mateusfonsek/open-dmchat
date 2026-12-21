@@ -30,6 +30,7 @@ pub struct Comment {
     pub text: String,
     pub media_id: String,
     pub from_id: String,
+    pub from_username: Option<String>,
     pub parent_id: Option<String>,
 }
 
@@ -41,6 +42,7 @@ impl Comment {
             text: text.into(),
             media_id: MEDIA_ID.into(),
             from_id: CONTACT_ID.into(),
+            from_username: None,
             parent_id: None,
         }
     }
@@ -55,6 +57,13 @@ impl Comment {
         self
     }
 
+    /// The author's username at the time of the comment (default:
+    /// `contact_<from_id>`).
+    pub fn named(mut self, username: &str) -> Self {
+        self.from_username = Some(username.into());
+        self
+    }
+
     /// A reply inside the thread of `parent_id`.
     pub fn reply_to(mut self, parent_id: &str) -> Self {
         self.parent_id = Some(parent_id.into());
@@ -65,7 +74,10 @@ impl Comment {
         let mut value = json!({
             "id": self.id,
             "text": self.text,
-            "from": { "id": self.from_id, "username": format!("contact_{}", self.from_id) },
+            "from": {
+                "id": self.from_id,
+                "username": self.from_username.clone().unwrap_or_else(|| format!("contact_{}", self.from_id)),
+            },
             "media": { "id": self.media_id, "media_product_type": "FEED" }
         });
         if let Some(parent) = &self.parent_id {

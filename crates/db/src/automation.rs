@@ -21,6 +21,8 @@ pub struct Automation {
     pub live_version: Option<i32>,
     /// The draft differs from the live flow version (or nothing is live yet).
     pub has_unpublished_changes: bool,
+    /// Incremented by every save.
+    pub revision: i32,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -30,7 +32,7 @@ const SELECT: &str = "SELECT a.id, a.status, a.template_id, a.template_version, 
         (v.id IS NULL OR a.draft_flow IS DISTINCT FROM v.flow
          OR jsonb_build_object('toggles', a.toggles, 'answers', a.answers) IS DISTINCT FROM v.source
         ) AS has_unpublished_changes,
-        a.created_at, a.updated_at
+        a.revision, a.created_at, a.updated_at
    FROM automation a
    LEFT JOIN flow_version v ON v.account_id = a.account_id AND v.id = a.live_flow_version_id";
 
@@ -87,6 +89,27 @@ pub async fn find(
         .await
 }
 
+/// Loads an automation and locks it until the transaction ends, so saves and
+/// publishes of the same automation are serialised and a publish compiles the
+/// exact draft it freezes.
+pub async fn find_for_update(
+    conn: &mut PgConnection,
+    account_id: Uuid,
+    id: Uuid,
+) -> sqlx::Result<Option<Automation>> {
+    let locked: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM automation WHERE account_id = $1 AND id = $2 FOR UPDATE",
+    )
+    .bind(account_id)
+    .bind(id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    match locked {
+        Some(_) => find(conn, account_id, id).await,
+        None => Ok(None),
+    }
+}
+
 /// Saves the form and its rendered draft flow. Never touches the live
 /// version. Returns `false` when the automation does not exist.
 pub async fn save_draft(
@@ -99,7 +122,8 @@ pub async fn save_draft(
     now: DateTime<Utc>,
 ) -> sqlx::Result<bool> {
     let result = sqlx::query(
-        "UPDATE automation SET toggles = $3, answers = $4, draft_flow = $5, updated_at = $6
+        "UPDATE automation SET toggles = $3, answers = $4, draft_flow = $5, updated_at = $6,
+                revision = revision + 1
           WHERE account_id = $1 AND id = $2",
     )
     .bind(account_id)
@@ -118,6 +142,8 @@ pub async fn save_draft(
 pub struct CommentTriggerRow {
     pub id: Uuid,
     pub automation_id: Uuid,
+    /// The published version a run started by this trigger follows.
+    pub flow_version_id: Uuid,
     pub post_scope: String,
     pub media_id: Option<String>,
     pub keywords: Vec<String>,
@@ -126,8 +152,9 @@ pub struct CommentTriggerRow {
 }
 
 /// Publishes the draft: freezes `flow` into a new flow version, makes it the
-/// live one, replaces the live triggers and marks the automation active.
-/// Returns the new version number.
+/// live one, replaces the live triggers (bound to that version) and marks the
+/// automation active, all in the caller's transaction. Call it after
+/// [`find_for_update`]. Returns the new version number.
 pub async fn publish(
     conn: &mut PgConnection,
     account_id: Uuid,
@@ -175,9 +202,9 @@ pub async fn publish(
         .execute(&mut *conn)
         .await?;
     sqlx::query(
-        "INSERT INTO trigger (id, account_id, automation_id, kind, post_scope, media_id, keywords,
-                              exclude_keywords, include_replies, created_at)
-         VALUES ($1, $2, $3, 'comment', $4, $5, $6, $7, $8, $9)",
+        "INSERT INTO trigger (id, account_id, automation_id, flow_version_id, kind, post_scope,
+                              media_id, keywords, exclude_keywords, include_replies, created_at)
+         VALUES ($1, $2, $3, $10, 'comment', $4, $5, $6, $7, $8, $9)",
     )
     .bind(Uuid::new_v4())
     .bind(account_id)
@@ -188,6 +215,7 @@ pub async fn publish(
     .bind(&trigger.exclude_keywords)
     .bind(trigger.include_replies)
     .bind(now)
+    .bind(version_id)
     .execute(&mut *conn)
     .await?;
     Ok(number)
@@ -199,7 +227,7 @@ pub async fn live_comment_triggers(
     account_id: Uuid,
 ) -> sqlx::Result<Vec<CommentTriggerRow>> {
     sqlx::query_as(
-        "SELECT t.id, t.automation_id, t.post_scope, t.media_id, t.keywords, t.exclude_keywords,
+        "SELECT t.id, t.automation_id, t.flow_version_id, t.post_scope, t.media_id, t.keywords, t.exclude_keywords,
                 t.include_replies
            FROM trigger t
            JOIN automation a ON a.account_id = t.account_id AND a.id = t.automation_id
@@ -212,19 +240,15 @@ pub async fn live_comment_triggers(
     .await
 }
 
-/// The live flow version of an active automation: `(id, flow)`.
-pub async fn live_flow(
+/// The flow of a published (immutable) flow version.
+pub async fn flow_version(
     conn: &mut PgConnection,
     account_id: Uuid,
-    automation_id: Uuid,
-) -> sqlx::Result<Option<(Uuid, Value)>> {
-    sqlx::query_as(
-        "SELECT v.id, v.flow FROM automation a
-           JOIN flow_version v ON v.account_id = a.account_id AND v.id = a.live_flow_version_id
-          WHERE a.account_id = $1 AND a.id = $2 AND a.status = 'active'",
-    )
-    .bind(account_id)
-    .bind(automation_id)
-    .fetch_optional(conn)
-    .await
+    id: Uuid,
+) -> sqlx::Result<Option<Value>> {
+    sqlx::query_scalar("SELECT flow FROM flow_version WHERE account_id = $1 AND id = $2")
+        .bind(account_id)
+        .bind(id)
+        .fetch_optional(conn)
+        .await
 }
