@@ -1,5 +1,6 @@
 //! Quick Automations of an Account: recent posts for the picker, create from
-//! a template, save the form (draft) and Activate (publish).
+//! a template, save the form (draft), Activate (publish), deactivate,
+//! reactivate and delete.
 //!
 //! Every route is under `/api/accounts/{account_id}` and requires a session
 //! granting that Account; other Accounts' automations answer 404.
@@ -35,11 +36,19 @@ pub fn routes() -> Router<AppState> {
         .route("/accounts/{account_id}/automations", get(list).post(create))
         .route(
             "/accounts/{account_id}/automations/{id}",
-            get(detail).put(save),
+            get(detail).put(save).delete(remove),
         )
         .route(
             "/accounts/{account_id}/automations/{id}/activate",
             post(activate),
+        )
+        .route(
+            "/accounts/{account_id}/automations/{id}/deactivate",
+            post(deactivate),
+        )
+        .route(
+            "/accounts/{account_id}/automations/{id}/reactivate",
+            post(reactivate),
         )
 }
 
@@ -477,4 +486,87 @@ async fn activate(
         .ok_or(StatusCode::NOT_FOUND)?;
     tx.commit().await.map_err(db_error)?;
     Ok(Json(Automation::from(published)).into_response())
+}
+
+/// Stops an active automation: its triggers stop matching and its runs in
+/// progress are cancelled (`automation_deactivated`), together with any of
+/// its messages still waiting to be sent. Answers 409 unless it is active.
+async fn deactivate(
+    State(app): State<AppState>,
+    headers: HeaderMap,
+    Path((account_id, id)): Path<(Uuid, Uuid)>,
+) -> Result<Json<Automation>, StatusCode> {
+    let mut tx = authorize(&app, &headers, account_id).await?;
+    let found = automation::find_for_update(&mut tx, account_id, id)
+        .await
+        .map_err(db_error)?
+        .ok_or(StatusCode::NOT_FOUND)?;
+    if found.status != "active" {
+        return Err(StatusCode::CONFLICT);
+    }
+    let now = app.clock.now();
+    automation::set_status(&mut tx, account_id, id, "inactive", now)
+        .await
+        .map_err(db_error)?;
+    automation::cancel_runs(
+        &mut tx,
+        account_id,
+        id,
+        automation::AUTOMATION_DEACTIVATED,
+        now,
+    )
+    .await
+    .map_err(db_error)?;
+    let updated = automation::find(&mut tx, account_id, id)
+        .await
+        .map_err(db_error)?
+        .ok_or(StatusCode::NOT_FOUND)?;
+    tx.commit().await.map_err(db_error)?;
+    Ok(Json(updated.into()))
+}
+
+/// Makes an inactive automation live again with the flow version and
+/// triggers it had; unpublished changes stay in the draft. Answers 409 unless
+/// it is inactive.
+async fn reactivate(
+    State(app): State<AppState>,
+    headers: HeaderMap,
+    Path((account_id, id)): Path<(Uuid, Uuid)>,
+) -> Result<Json<Automation>, StatusCode> {
+    let mut tx = authorize(&app, &headers, account_id).await?;
+    let found = automation::find_for_update(&mut tx, account_id, id)
+        .await
+        .map_err(db_error)?
+        .ok_or(StatusCode::NOT_FOUND)?;
+    if found.status != "inactive" || found.live_version.is_none() {
+        return Err(StatusCode::CONFLICT);
+    }
+    automation::set_status(&mut tx, account_id, id, "active", app.clock.now())
+        .await
+        .map_err(db_error)?;
+    let updated = automation::find(&mut tx, account_id, id)
+        .await
+        .map_err(db_error)?
+        .ok_or(StatusCode::NOT_FOUND)?;
+    tx.commit().await.map_err(db_error)?;
+    Ok(Json(updated.into()))
+}
+
+/// Deletes an automation permanently (the web asks for confirmation first).
+/// Its runs in progress are cancelled and nothing more is sent for it.
+async fn remove(
+    State(app): State<AppState>,
+    headers: HeaderMap,
+    Path((account_id, id)): Path<(Uuid, Uuid)>,
+) -> Result<StatusCode, StatusCode> {
+    let mut tx = authorize(&app, &headers, account_id).await?;
+    automation::find_for_update(&mut tx, account_id, id)
+        .await
+        .map_err(db_error)?
+        .ok_or(StatusCode::NOT_FOUND)?;
+    automation::delete(&mut tx, account_id, id, app.clock.now())
+        .await
+        .map_err(db_error)?;
+    tx.commit().await.map_err(db_error)?;
+    Ok(StatusCode::NO_CONTENT)
 }

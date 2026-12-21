@@ -252,3 +252,117 @@ pub async fn flow_version(
         .fetch_optional(conn)
         .await
 }
+
+// ---- Lifecycle: deactivate, reactivate, delete --------------------------
+
+/// Why an automation's runs were cancelled, as stored in `run.cancel_reason`
+/// and in the `error_reason` of the messages that were never sent.
+pub const AUTOMATION_DEACTIVATED: &str = "automation_deactivated";
+pub const AUTOMATION_DELETED: &str = "automation_deleted";
+
+/// Sets the status of an automation. Call it after [`find_for_update`].
+/// The live triggers stay in place: [`live_comment_triggers`] only returns
+/// those of active automations, so reactivating restores them as they were.
+pub async fn set_status(
+    conn: &mut PgConnection,
+    account_id: Uuid,
+    id: Uuid,
+    status: &str,
+    now: DateTime<Utc>,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE automation SET status = $3, updated_at = $4 WHERE account_id = $1 AND id = $2",
+    )
+    .bind(account_id)
+    .bind(id)
+    .bind(status)
+    .bind(now)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// Cancels the automation's active runs with `reason` and withdraws every
+/// message of its runs that is still waiting in the outbox (a run that
+/// completed at once may still have unsent messages), so nothing is sent for
+/// the automation afterwards. Withdrawn messages are marked failed with
+/// `reason`. Cancelling bumps `wait_seq`, which voids the runs' pending
+/// timers (ADR-0004). Returns the number of runs cancelled.
+///
+/// A send in progress holds its message's row lock, so this waits for it and
+/// then leaves the message as sent.
+pub async fn cancel_runs(
+    conn: &mut PgConnection,
+    account_id: Uuid,
+    id: Uuid,
+    reason: &str,
+    now: DateTime<Utc>,
+) -> sqlx::Result<u64> {
+    let cancelled = sqlx::query(
+        "UPDATE run SET status = 'cancelled', cancel_reason = $3, wait_seq = wait_seq + 1,
+                updated_at = $4, ended_at = $4
+          WHERE account_id = $1 AND automation_id = $2
+            AND status IN ('running', 'waiting_question', 'waiting_delay')",
+    )
+    .bind(account_id)
+    .bind(id)
+    .bind(reason)
+    .bind(now)
+    .execute(&mut *conn)
+    .await?
+    .rows_affected();
+    sqlx::query(
+        "UPDATE outbound_message SET status = 'failed', error_reason = $3
+          WHERE account_id = $1 AND status = 'pending'
+            AND run_id IN (SELECT id FROM run WHERE account_id = $1 AND automation_id = $2)",
+    )
+    .bind(account_id)
+    .bind(id)
+    .bind(reason)
+    .execute(conn)
+    .await?;
+    Ok(cancelled)
+}
+
+/// Deletes an automation permanently, in the caller's transaction: its
+/// active runs are cancelled first (see [`cancel_runs`]), then its outbound
+/// messages, runs (with their step log), triggers, flow versions and the
+/// automation itself are removed. Comments that started its runs stay
+/// recorded, without a run. Call it after [`find_for_update`].
+///
+/// ADR-0002 keeps a flow version while a sent button payload points into it
+/// *and the automation exists*; deleting the automation is the explicit end
+/// of that guarantee. A tap on one of its old buttons then names a flow
+/// version that no longer exists: it must be ignored and logged, never
+/// treated as an error to retry.
+pub async fn delete(
+    conn: &mut PgConnection,
+    account_id: Uuid,
+    id: Uuid,
+    now: DateTime<Utc>,
+) -> sqlx::Result<()> {
+    cancel_runs(conn, account_id, id, AUTOMATION_DELETED, now).await?;
+    sqlx::query(
+        "DELETE FROM outbound_message
+          WHERE account_id = $1
+            AND run_id IN (SELECT id FROM run WHERE account_id = $1 AND automation_id = $2)",
+    )
+    .bind(account_id)
+    .bind(id)
+    .execute(&mut *conn)
+    .await?;
+    // Runs reference their flow version without a cascade: they go first.
+    // Their step executions cascade; comment events keep a null run.
+    sqlx::query("DELETE FROM run WHERE account_id = $1 AND automation_id = $2")
+        .bind(account_id)
+        .bind(id)
+        .execute(&mut *conn)
+        .await?;
+    // Triggers and flow versions cascade from the automation.
+    sqlx::query("DELETE FROM automation WHERE account_id = $1 AND id = $2")
+        .bind(account_id)
+        .bind(id)
+        .execute(conn)
+        .await?;
+    Ok(())
+}
