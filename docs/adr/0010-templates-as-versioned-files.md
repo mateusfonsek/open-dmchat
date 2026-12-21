@@ -5,7 +5,9 @@ Status: accepted (2026-12-15)
 Templates live in `templates/<id>/v<N>.json`, are validated in CI against the
 flow schema, and are seeded into the database on deploy (upsert by
 `(template_id, version)`). A published version is never changed; Quick
-Automations keep pointing at the version they were created from (ADR-0005). We
+Automations keep pointing at the version they were created from (ADR-0005).
+Before the first release, template v1 may still change in place; it is frozen
+when Release 0 is tagged, and every later change is a new version. We
 chose files over a database-only catalogue so templates are reviewable, testable
 and open to contributions by pull request.
 
