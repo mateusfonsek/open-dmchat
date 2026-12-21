@@ -1,27 +1,25 @@
 //! Delivers one outbound message from the outbox.
-//!
-//! The message row is locked and must still be pending, so a retried or
-//! duplicated job never sends it twice once it is recorded. Transport errors
-//! and Meta's temporary errors fail the attempt (the queue retries it with
-//! backoff); other Meta errors mark the message failed with a reason.
+//! A committed reservation fences a crash on either side of the HTTP call.
+//! Retry only known rejections or failures before transmission.
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
+use chrono::{DateTime, Duration, Utc};
 use dmchat_channel_instagram::{
     graph::GraphError,
-    send::{self, Recipient},
+    send::{self, Recipient, Rejection},
 };
 use dmchat_content::Message;
-use dmchat_db::{account, contact, run};
+use dmchat_db::{
+    account::{self, SendSlot},
+    contact, run,
+};
 use dmchat_jobs::Job;
-use sqlx::PgConnection;
+use sqlx::{Connection, PgConnection};
 use uuid::Uuid;
 
 use crate::{Outcome, WorkerContext};
 
-/// Meta's "this comment already has a private reply" subcode.
-const PRIVATE_REPLY_ALREADY_SENT: i64 = 2_534_023;
-
-pub async fn handle(ctx: &WorkerContext, conn: &mut PgConnection, job: &Job) -> Result<Outcome> {
+fn destination(job: &Job) -> Result<(Uuid, Uuid)> {
     let account_id = job.account_id.context("send_outbound needs an Account")?;
     let id: Uuid = job
         .payload
@@ -29,62 +27,121 @@ pub async fn handle(ctx: &WorkerContext, conn: &mut PgConnection, job: &Job) -> 
         .and_then(|v| v.as_str())
         .and_then(|v| v.parse().ok())
         .context("payload has no outbound_message_id")?;
+    Ok((account_id, id))
+}
+
+/// None means this claim reserved a send and may proceed after commit.
+pub async fn reserve(
+    ctx: &WorkerContext,
+    conn: &mut PgConnection,
+    job: &Job,
+) -> Result<Option<Outcome>> {
+    let (account_id, id) = destination(job)?;
     let Some(message) = run::find_outbound_for_update(conn, account_id, id).await? else {
+        return Ok(Some(Outcome::Done));
+    };
+    if message.status == "sending" && message.sending_job_id == Some(job.id) {
+        run::mark_failed(
+            conn,
+            account_id,
+            id,
+            None,
+            None,
+            "delivery unknown after interrupted send",
+        )
+        .await?;
+    }
+    if message.status != "pending" {
+        return Ok(Some(Outcome::Done));
+    }
+    // Fence stale workers before making a reservation that survives rollback.
+    dmchat_jobs::lock_claim(conn, job).await?;
+    match account::reserve_send_slot(conn, account_id, ctx.clock.now(), ctx.send_interval).await? {
+        SendSlot::Reserved => {}
+        SendSlot::Wait(next) => return Ok(Some(Outcome::Postpone(next))),
+        SendSlot::Missing => {
+            run::mark_failed(conn, account_id, id, None, None, NO_CHANNEL_ACCOUNT).await?;
+            return Ok(Some(Outcome::Done));
+        }
+    }
+    run::reserve_send(conn, account_id, id, job.id).await?;
+    Ok(None)
+}
+
+/// Marks an error raised before the Graph request was made: nothing reached
+/// Meta, so the reservation can be released (see [`settle`]).
+#[derive(Debug)]
+struct BeforeRequest;
+
+impl std::fmt::Display for BeforeRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("send failed before the request")
+    }
+}
+
+const NO_CHANNEL_ACCOUNT: &str = "Account has no channel account";
+
+/// Backoff of the `count`-th throttle of one message: 30 s doubling to 15 min.
+pub fn throttle_delay(count: i32) -> Duration {
+    let exponent = count.clamp(1, 16) - 1;
+    Duration::seconds((30_i64 << exponent).min(15 * 60))
+}
+
+pub async fn handle(ctx: &WorkerContext, conn: &mut PgConnection, job: &Job) -> Result<Outcome> {
+    let (account_id, id) = destination(job)?;
+    let Some(message) = run::find_outbound_for_update(conn, account_id, id)
+        .await
+        .context(BeforeRequest)?
+    else {
         return Ok(Outcome::Done);
     };
-    if message.status != "pending" {
+    if message.status != "sending" || message.sending_job_id != Some(job.id) {
         return Ok(Outcome::Done);
     }
-    let credentials = account::credentials(conn, account_id)
-        .await?
-        .context("Account has no channel account")?;
-    // The channel account stays locked until this job's transaction ends:
+    let mut grant = conn.begin().await.context(BeforeRequest)?;
+    // The channel account stays locked through the HTTP call:
     // the token used below belongs to the Business connection that holds it
     // now, and a sign-in cannot swap it mid-send.
-    if credentials.channel_account_id != message.channel_account_id {
-        run::mark_failed(conn, account_id, id, None, None, "channel account changed").await?;
-        return Ok(Outcome::Done);
-    }
-    if credentials.disconnected {
-        run::mark_failed(conn, account_id, id, None, None, "account disconnected").await?;
-        return Ok(Outcome::Done);
-    }
-    let token = ctx
-        .token_key
-        .decrypt(&credentials.business, &credentials.encrypted_token)
-        .ok()
-        .context("cannot decrypt the Business connection token")?;
+    let prepared = prepare(ctx, &mut grant, account_id, &message)
+        .await
+        .context(BeforeRequest)?;
+    let (credentials, token, request) = match prepared {
+        Ok(prepared) => prepared,
+        Err(Unsendable::Postpone) => {
+            grant.rollback().await.context(BeforeRequest)?;
+            run::release_send(conn, account_id, id)
+                .await
+                .context(BeforeRequest)?;
+            return Ok(Outcome::Postpone(ctx.clock.now()));
+        }
+        Err(Unsendable::Fail(reason)) => {
+            grant.rollback().await.context(BeforeRequest)?;
+            tracing::warn!(outbound_message_id = %id, reason, "message cannot be sent");
+            run::mark_failed(conn, account_id, id, None, None, reason)
+                .await
+                .context(BeforeRequest)?;
+            return Ok(Outcome::Done);
+        }
+    };
     let graph = ctx.graph.as_ref();
     let ig = &credentials.external_id;
-    let sent = match (message.kind.as_str(), message.comment_id.as_deref()) {
-        ("like", Some(id)) => send::like_comment(graph, &token, ig, id).await,
-        ("public_reply", Some(id)) => {
-            let text = message
-                .content
-                .as_ref()
-                .and_then(|v| v.get("text")?.as_str())
-                .context("public reply has no text")?;
-            send::public_reply(graph, &token, id, text).await
+    let sent = match &request {
+        Request::Like(comment_id) => send::like_comment(graph, &token, ig, comment_id).await,
+        Request::PublicReply { comment_id, text } => {
+            send::public_reply(graph, &token, comment_id, text).await
         }
-        ("private_reply", Some(id)) => {
-            let content: Message = serde_json::from_value(message.content.unwrap_or_default())?;
-            send::send_message(graph, &token, ig, Recipient::Comment(id), &content).await
-        }
-        ("message", _) => {
-            let contact_id = contact::identity(
-                conn,
-                account_id,
-                message.contact_id,
-                message.channel_account_id,
-            )
-            .await?
-            .context("contact has no identity on this channel account")?
-            .0;
-            let content: Message = serde_json::from_value(message.content.unwrap_or_default())?;
-            send::send_message(graph, &token, ig, Recipient::Contact(&contact_id), &content).await
-        }
-        (other, _) => bail!("invalid outbound message of kind {other:?}"),
+        Request::PrivateReply {
+            comment_id,
+            content,
+        } => send::send_message(graph, &token, ig, Recipient::Comment(comment_id), content).await,
+        Request::Message {
+            contact_id,
+            content,
+        } => send::send_message(graph, &token, ig, Recipient::Contact(contact_id), content).await,
     };
+    // Release the channel lock before updating the Business connection.
+    // Sign-in takes those locks in the opposite order.
+    grant.rollback().await?;
     let now = ctx.clock.now();
     match sent {
         Ok(sent) => {
@@ -96,21 +153,65 @@ pub async fn handle(ctx: &WorkerContext, conn: &mut PgConnection, job: &Job) -> 
             }
             run::mark_sent(conn, account_id, id, sent.message_id.as_deref(), now).await?;
         }
-        Err(error @ GraphError::Transport(_)) => return Err(error.into()),
+        Err(GraphError::NotSent) => {
+            let reason = "could not connect to Instagram";
+            if job.attempts + 1 < job.max_attempts {
+                run::release_send(conn, account_id, id).await?;
+            } else {
+                run::mark_failed(conn, account_id, id, None, None, reason).await?;
+            }
+            return Ok(Outcome::Retry(reason));
+        }
+        Err(GraphError::Transport(_)) => {
+            run::mark_failed(
+                conn,
+                account_id,
+                id,
+                None,
+                None,
+                "delivery unknown after transport error",
+            )
+            .await?;
+        }
         Err(GraphError::Api {
             http_status,
             code,
             subcode,
             ..
         }) => {
-            if is_temporary(http_status, code) {
-                bail!("temporary Graph error {code} (HTTP {http_status})");
-            }
-            let reason = if subcode == Some(PRIVATE_REPLY_ALREADY_SENT) {
-                "private reply already used"
-            } else {
-                "rejected by Instagram"
+            let rejection = send::rejection(http_status, code, subcode);
+            let reason = match rejection {
+                Rejection::BrokenConnection if message.grant_rejected => {
+                    run::mark_failed(
+                        conn,
+                        account_id,
+                        id,
+                        Some(code),
+                        subcode,
+                        "Instagram rejected access again after sign-in",
+                    )
+                    .await?;
+                    return Ok(Outcome::Done);
+                }
+                Rejection::BrokenConnection => {
+                    account::break_connection(conn, account_id, &credentials).await?;
+                    run::await_sign_in(conn, account_id, id).await?;
+                    return Ok(Outcome::Postpone(now));
+                }
+                Rejection::Permanent(reason) => reason,
+                Rejection::Throttled => {
+                    return throttled(ctx, conn, account_id, &message, code, subcode, now).await;
+                }
+                Rejection::Temporary => "Instagram temporarily unavailable",
             };
+            if !matches!(rejection, Rejection::Permanent(_)) {
+                if job.attempts + 1 < job.max_attempts {
+                    run::release_send(conn, account_id, id).await?;
+                } else {
+                    run::mark_failed(conn, account_id, id, Some(code), subcode, reason).await?;
+                }
+                return Ok(Outcome::Retry(reason));
+            }
             tracing::warn!(outbound_message_id = %id, code, ?subcode, reason, "send failed");
             run::mark_failed(conn, account_id, id, Some(code), subcode, reason).await?;
         }
@@ -118,9 +219,176 @@ pub async fn handle(ctx: &WorkerContext, conn: &mut PgConnection, job: &Job) -> 
     Ok(Outcome::Done)
 }
 
-/// Throttling and server errors are worth retrying. The full error mapping
-/// (token errors, blocked contacts, closed windows, per-account slowdown)
-/// belongs to delivery reliability.
-fn is_temporary(http_status: u16, code: i64) -> bool {
-    http_status >= 500 || matches!(code, 1 | 2 | 4 | 17 | 32 | 613)
+/// Why a reserved message is not sent now; decided before any request.
+enum Unsendable {
+    /// The Business connection is broken: wait for a sign-in.
+    Postpone,
+    /// It can never be sent as it is.
+    Fail(&'static str),
+}
+
+/// One Graph request, fully decided before the call.
+enum Request {
+    Like(String),
+    PublicReply {
+        comment_id: String,
+        text: String,
+    },
+    PrivateReply {
+        comment_id: String,
+        content: Message,
+    },
+    Message {
+        contact_id: String,
+        content: Message,
+    },
+}
+
+type Prepared = (account::Credentials, String, Request);
+
+/// Everything the request needs. Database errors are returned as `Err`;
+/// conditions that retrying cannot change as [`Unsendable::Fail`].
+async fn prepare(
+    ctx: &WorkerContext,
+    grant: &mut PgConnection,
+    account_id: Uuid,
+    message: &run::Outbound,
+) -> Result<Result<Prepared, Unsendable>> {
+    let Some(credentials) = account::credentials(grant, account_id).await? else {
+        return Ok(Err(Unsendable::Fail(NO_CHANNEL_ACCOUNT)));
+    };
+    if credentials.channel_account_id != message.channel_account_id {
+        return Ok(Err(Unsendable::Fail("channel account changed")));
+    }
+    if credentials.disconnected {
+        return Ok(Err(if credentials.broken {
+            Unsendable::Postpone
+        } else {
+            Unsendable::Fail("account disconnected")
+        }));
+    }
+    let Ok(token) = ctx
+        .token_key
+        .decrypt(&credentials.business, &credentials.encrypted_token)
+    else {
+        return Ok(Err(Unsendable::Fail(
+            "cannot decrypt the Business connection token",
+        )));
+    };
+    const INVALID: Unsendable = Unsendable::Fail("outbound message has no valid content");
+    let content = || serde_json::from_value::<Message>(message.content.clone().unwrap_or_default());
+    let comment_id = message.comment_id.clone();
+    let request = match (message.kind.as_str(), comment_id) {
+        ("like", Some(comment_id)) => Request::Like(comment_id),
+        ("public_reply", Some(comment_id)) => {
+            let Some(text) = message
+                .content
+                .as_ref()
+                .and_then(|v| v.get("text")?.as_str())
+            else {
+                return Ok(Err(INVALID));
+            };
+            Request::PublicReply {
+                comment_id,
+                text: text.to_owned(),
+            }
+        }
+        ("private_reply", Some(comment_id)) => {
+            let Ok(content) = content() else {
+                return Ok(Err(INVALID));
+            };
+            Request::PrivateReply {
+                comment_id,
+                content,
+            }
+        }
+        ("message", _) => {
+            let Ok(content) = content() else {
+                return Ok(Err(INVALID));
+            };
+            let Some((contact_id, ..)) = contact::identity(
+                grant,
+                account_id,
+                message.contact_id,
+                message.channel_account_id,
+            )
+            .await?
+            else {
+                return Ok(Err(Unsendable::Fail(
+                    "contact has no identity on this channel account",
+                )));
+            };
+            Request::Message {
+                contact_id,
+                content,
+            }
+        }
+        _ => {
+            return Ok(Err(Unsendable::Fail(
+                "outbound message kind cannot be sent yet",
+            )));
+        }
+    };
+    Ok(Ok((credentials, token, request)))
+}
+
+/// Waits out Meta's rolling rate-limit windows without charging job attempts:
+/// the message backs off for up to the throttle budget, then fails. The head
+/// send stays pending, so later sends of its partition keep their order.
+async fn throttled(
+    ctx: &WorkerContext,
+    conn: &mut PgConnection,
+    account_id: Uuid,
+    message: &run::Outbound,
+    code: i64,
+    subcode: Option<i64>,
+    now: DateTime<Utc>,
+) -> Result<Outcome> {
+    let since = message.throttled_since.unwrap_or(now);
+    let deadline = since + ctx.throttle_budget;
+    if now >= deadline {
+        run::mark_failed(
+            conn,
+            account_id,
+            message.id,
+            Some(code),
+            subcode,
+            "Instagram rate limit reached",
+        )
+        .await?;
+        return Ok(Outcome::Done);
+    }
+    let count = message.throttle_count + 1;
+    let delay = throttle_delay(count);
+    let resume_at = (now + delay).min(deadline);
+    run::await_throttle(conn, account_id, message.id, since, count).await?;
+    account::slow_sends(conn, account_id, resume_at, resume_at + delay).await?;
+    if code == 4 {
+        account::slow_app(conn, resume_at).await?;
+    }
+    Ok(Outcome::Postpone(resume_at))
+}
+
+/// Resolves the reservation of a send attempt that ended in an error, in the
+/// transaction recording that attempt. `retrying` tells whether the job will
+/// run again. An error before the request releases a message the job will
+/// retry and fails it otherwise; any other error leaves the next attempt to
+/// record an unknown delivery, or records it now when there is none.
+pub async fn settle(
+    conn: &mut PgConnection,
+    job: &Job,
+    error: &anyhow::Error,
+    retrying: bool,
+) -> Result<()> {
+    let Ok((account_id, id)) = destination(job) else {
+        return Ok(());
+    };
+    let failure = match (error.downcast_ref::<BeforeRequest>().is_some(), retrying) {
+        (true, true) => None,
+        (true, false) => Some("could not prepare the send"),
+        (false, true) => return Ok(()),
+        (false, false) => Some("delivery unknown after interrupted send"),
+    };
+    run::settle_send(conn, account_id, id, job.id, failure).await?;
+    Ok(())
 }

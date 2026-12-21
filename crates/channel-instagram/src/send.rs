@@ -117,6 +117,32 @@ pub async fn send_message(
     })
 }
 
+/// Classify rejections without storing Meta's free-form response text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rejection {
+    BrokenConnection,
+    Throttled,
+    Temporary,
+    Permanent(&'static str),
+}
+
+pub fn rejection(status: u16, code: i64, subcode: Option<i64>) -> Rejection {
+    use Rejection::*;
+    match (code, subcode) {
+        (4 | 17 | 32 | 613 | 80_002 | 80_006, _) => Throttled,
+        _ if status == 429 => Throttled,
+        _ if (500..600).contains(&status) => Temporary,
+        (1 | 2, _) => Temporary,
+        (-1, Some(2_534_023)) => Permanent("private reply already used"),
+        (551, _) => Permanent("contact blocked the account"),
+        (200, Some(1_545_041)) | (10, Some(2_018_108)) => Permanent("contact unavailable"),
+        (10, Some(2_534_022 | 2_018_278 | 2_018_065)) => Permanent("messaging window closed"),
+        (102 | 190, _) => BrokenConnection,
+        (10 | 200..=299, _) => Permanent("not permitted by Instagram"),
+        _ => Permanent("rejected by Instagram"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

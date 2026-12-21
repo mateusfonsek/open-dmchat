@@ -232,6 +232,12 @@ pub async fn claim(
     sqlx::query("SET LOCAL app.queue_claim = 'on'")
         .execute(&mut *tx)
         .await?;
+    // System claim only. A new sign-in restores the grant, so paused sends
+    // become eligible immediately without polling jobs or charging attempts.
+    // Sends also wait out pacing, account throttling and app-wide throttling.
+    sqlx::query("SET LOCAL app.identity_system = 'on'")
+        .execute(&mut *tx)
+        .await?;
     let row: Option<Row> = sqlx::query_as(&format!(
         "UPDATE job SET status = 'running', locked_until = $2, claim_id = gen_random_uuid(),
                         updated_at = $1
@@ -239,6 +245,11 @@ pub async fn claim(
                 SELECT j.id FROM job j
                  WHERE ((j.status = 'pending' AND j.run_at <= $1)
                         OR (j.status = 'running' AND j.locked_until < $1))
+                   AND (j.kind <> 'send_outbound' OR j.status = 'running' OR NOT EXISTS (
+                        SELECT 1 FROM channel_account c
+                        JOIN business_connection b ON b.id = c.business_connection_id
+                        WHERE c.account_id = j.account_id AND (b.status = 'broken' OR c.next_send_at > $1))
+                        AND NOT EXISTS (SELECT 1 FROM app_throttle t WHERE t.resume_at > $1))
                    AND (j.partition_key IS NULL OR NOT EXISTS (
                         SELECT 1 FROM job e
                          WHERE e.partition_key = j.partition_key
@@ -255,6 +266,17 @@ pub async fn claim(
     .await?;
     tx.commit().await?;
     Ok(row.map(Into::into))
+}
+
+/// Check and hold the lease through a separate reservation commit.
+pub async fn lock_claim(conn: &mut PgConnection, job: &Job) -> Result<(), JobError> {
+    sqlx::query("SELECT id FROM job WHERE id=$1 AND claim_id=$2 FOR UPDATE")
+        .bind(job.id)
+        .bind(job.claim_id)
+        .fetch_optional(conn)
+        .await?
+        .ok_or(JobError::LostClaim(job.id))?;
+    Ok(())
 }
 
 /// Applies a state change to a claimed job, only if `job` still holds the

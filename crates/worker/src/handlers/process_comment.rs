@@ -274,15 +274,31 @@ async fn start_run(
         else {
             continue;
         };
-        enqueue_send(conn, account_id, run_id, outbound_id, now).await?;
+        enqueue_send(
+            conn,
+            account_id,
+            comment.channel_account_id,
+            comment.contact_id,
+            outbound_id,
+            now,
+        )
+        .await?;
     }
     Ok(Some(run_id))
+}
+
+/// One contact on one Instagram account receives its effects in order, across
+/// runs, throttling and pacing: a postponed or retried head send holds back
+/// the later ones.
+fn send_partition_key(channel_account_id: Uuid, contact_id: Uuid) -> String {
+    format!("send:{channel_account_id}:{contact_id}")
 }
 
 async fn enqueue_send(
     conn: &mut PgConnection,
     account_id: Uuid,
-    run_id: Uuid,
+    channel_account_id: Uuid,
+    contact_id: Uuid,
     outbound_id: Uuid,
     now: chrono::DateTime<chrono::Utc>,
 ) -> Result<()> {
@@ -296,8 +312,7 @@ async fn enqueue_send(
             now,
         )
         .account(account_id)
-        // Keep this run's sends in effect order across workers and retries.
-        .partition(format!("send:{run_id}")),
+        .partition(send_partition_key(channel_account_id, contact_id)),
         now,
     )
     .await?;

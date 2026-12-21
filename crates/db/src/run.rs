@@ -132,6 +132,12 @@ pub struct Outbound {
     pub comment_id: Option<String>,
     pub content: Option<Value>,
     pub status: String,
+    pub sending_job_id: Option<i64>,
+    pub grant_rejected: bool,
+    /// When Meta first throttled this message; reset by nothing, so the
+    /// throttle budget covers the whole wait.
+    pub throttled_since: Option<DateTime<Utc>>,
+    pub throttle_count: i32,
 }
 
 /// Loads an outbound message and locks it until the transaction ends, so two
@@ -142,7 +148,8 @@ pub async fn find_outbound_for_update(
     id: Uuid,
 ) -> sqlx::Result<Option<Outbound>> {
     sqlx::query_as(
-        "SELECT id, channel_account_id, contact_id, run_id, kind, comment_id, content, status
+        "SELECT id, channel_account_id, contact_id, run_id, kind, comment_id, content, status, sending_job_id, grant_rejected,
+                throttled_since, throttle_count
            FROM outbound_message WHERE account_id = $1 AND id = $2 FOR UPDATE",
     )
     .bind(account_id)
@@ -374,6 +381,103 @@ pub async fn stop(
     .bind(run_id)
     .bind(reason)
     .bind(now)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// Reserve before HTTP. Only the owning job can report an interrupted send.
+pub async fn reserve_send(
+    conn: &mut PgConnection,
+    account_id: Uuid,
+    id: Uuid,
+    job_id: i64,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE outbound_message SET status='sending', sending_job_id=$3
+                 WHERE account_id=$1 AND id=$2",
+    )
+    .bind(account_id)
+    .bind(id)
+    .bind(job_id)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// Allow a rejected grant one sign-in before the message fails permanently.
+pub async fn await_sign_in(
+    conn: &mut PgConnection,
+    account_id: Uuid,
+    id: Uuid,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE outbound_message SET status='pending', sending_job_id=NULL, grant_rejected=true
+        WHERE account_id=$1 AND id=$2",
+    )
+    .bind(account_id)
+    .bind(id)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// Put a throttled message back in line and remember how long it has waited.
+pub async fn await_throttle(
+    conn: &mut PgConnection,
+    account_id: Uuid,
+    id: Uuid,
+    since: DateTime<Utc>,
+    count: i32,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE outbound_message SET status='pending', sending_job_id=NULL,
+                throttled_since=$3, throttle_count=$4
+          WHERE account_id=$1 AND id=$2",
+    )
+    .bind(account_id)
+    .bind(id)
+    .bind(since)
+    .bind(count)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// Resolves a reservation still held by `job_id` after its attempt failed.
+/// `None` releases it (nothing was sent and the job will retry); a reason
+/// fails the message. Either way it never stays in `sending`.
+pub async fn settle_send(
+    conn: &mut PgConnection,
+    account_id: Uuid,
+    id: Uuid,
+    job_id: i64,
+    failure: Option<&str>,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE outbound_message
+            SET status = CASE WHEN $4::text IS NULL THEN 'pending' ELSE 'failed' END,
+                sending_job_id = NULL,
+                error_reason = coalesce($4, error_reason)
+          WHERE account_id=$1 AND id=$2 AND status='sending' AND sending_job_id=$3",
+    )
+    .bind(account_id)
+    .bind(id)
+    .bind(job_id)
+    .bind(failure)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// Release only when safe to retry, atomically with retry scheduling.
+pub async fn release_send(conn: &mut PgConnection, account_id: Uuid, id: Uuid) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE outbound_message SET status='pending', sending_job_id=NULL
+                 WHERE account_id=$1 AND id=$2",
+    )
+    .bind(account_id)
+    .bind(id)
     .execute(conn)
     .await?;
     Ok(())

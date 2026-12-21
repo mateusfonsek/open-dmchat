@@ -26,6 +26,9 @@ pub struct WorkerContext {
     /// Pick once when writing the outbox, so retries use the same text.
     pub choose_reply: fn(&[String]) -> Option<&String>,
     pub pool: PgPool,
+    pub send_interval: Duration,
+    /// How long a throttled message keeps backing off before it fails.
+    pub throttle_budget: Duration,
     pub clock: Arc<dyn Clock>,
     pub graph: Arc<dyn GraphApi>,
     /// Decrypts Business connection tokens for Graph calls.
@@ -37,6 +40,8 @@ pub struct WorkerContext {
 pub enum Outcome {
     /// Finished.
     Done,
+    /// Commit a known rejection and charge the job retry budget together.
+    Retry(&'static str),
     /// A periodic job finished this cycle: run it again at the given time
     /// with a fresh retry budget.
     RunAgainAt(DateTime<Utc>),
@@ -65,10 +70,11 @@ pub async fn schedule_system_jobs(ctx: &WorkerContext) -> Result<()> {
 
 /// Claims and handles one ready job. Returns `None` when no job is ready.
 ///
-/// The handler's database work and the job's state change are committed in
+/// Sends first commit a durable reservation before any network I/O.
+/// The handler's remaining database work and the job's state change are committed in
 /// one transaction, and the state change requires the job's current claim:
-/// if the lease expired and another worker took the job over, everything this
-/// attempt did is rolled back.
+/// if the lease expired and another worker took the job over, only the
+/// reservation survives.
 pub async fn run_once(ctx: &WorkerContext) -> Result<Option<Handled>> {
     let Some(job) = dmchat_jobs::claim(&ctx.pool, ctx.clock.now(), LEASE).await? else {
         return Ok(None);
@@ -77,11 +83,29 @@ pub async fn run_once(ctx: &WorkerContext) -> Result<Option<Handled>> {
     if let Some(id) = job.account_id {
         dmchat_db::account::scope(&mut tx, id).await?;
     }
-    let handled = handlers::dispatch(ctx, &mut tx, &job).await;
+    let handled = if job.kind == dmchat_jobs::kind::SEND_OUTBOUND {
+        match handlers::send_outbound::reserve(ctx, &mut tx, &job).await {
+            Ok(None) => {
+                tx.commit().await?;
+                tx = ctx.pool.begin().await?;
+                if let Some(id) = job.account_id {
+                    dmchat_db::account::scope(&mut tx, id).await?;
+                }
+                handlers::send_outbound::handle(ctx, &mut tx, &job).await
+            }
+            Ok(Some(outcome)) => Ok(outcome),
+            Err(error) => Err(error),
+        }
+    } else {
+        handlers::dispatch(ctx, &mut tx, &job).await
+    };
     let now = ctx.clock.now();
     let result = match handled {
         Ok(outcome) => {
             let applied = match &outcome {
+                Outcome::Retry(reason) => dmchat_jobs::fail(&mut *tx, &job, reason, now)
+                    .await
+                    .map(|_| ()),
                 Outcome::Done => dmchat_jobs::complete(&mut *tx, &job, now).await,
                 Outcome::RunAgainAt(at) => {
                     dmchat_jobs::run_again_at(&mut *tx, &job, *at, now).await
@@ -107,6 +131,13 @@ pub async fn run_once(ctx: &WorkerContext) -> Result<Option<Handled>> {
                 dmchat_db::account::scope(&mut retry, id).await?;
             }
             let failure = dmchat_jobs::fail(&mut *retry, &job, &message, now).await;
+            if job.kind == dmchat_jobs::kind::SEND_OUTBOUND
+                && let Ok(status) = &failure
+            {
+                // Nothing may stay `sending` once its job stops retrying.
+                let retrying = *status != JobStatus::Failed;
+                handlers::send_outbound::settle(&mut retry, &job, &error, retrying).await?;
+            }
             retry.commit().await?;
             match failure {
                 Ok(JobStatus::Failed) => {

@@ -90,6 +90,8 @@ impl TestApp {
         });
         let worker = WorkerContext {
             choose_reply: |variants| variants.last(),
+            send_interval: dmchat_worker::config::DEFAULT_SEND_INTERVAL,
+            throttle_budget: dmchat_worker::config::DEFAULT_THROTTLE_BUDGET,
             pool: pool.clone(),
             clock: Arc::new(clock.clone()),
             graph: Arc::new(graph.clone()),

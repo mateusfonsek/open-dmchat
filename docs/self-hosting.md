@@ -57,12 +57,35 @@ there is no default. CI checks variable names with
 | `TOKEN_ENCRYPTION_KEY` | API, worker | — | Persistent 32-byte key encoded as 64 hex digits for Instagram tokens at rest. The worker decrypts tokens to send messages, so both must share it. |
 | `COOKIE_SECURE` | Optional, API | `true` | Set false only for loopback HTTP. Compose keeps the secure default. |
 | `API_BIND_ADDR` | Optional, API | `0.0.0.0:8080` | Listener address. Compose uses this default for the proxy. |
+| `INSTAGRAM_SEND_INTERVAL_MS` | Optional, worker | `5000` | Minimum milliseconds between send attempts per Instagram account. Use a positive integer and the same setting on every worker. |
+| `INSTAGRAM_THROTTLE_BUDGET_SECS` | Optional, worker | `3600` | Seconds a throttled message keeps backing off (30 s doubling up to 15 min between tries) before it fails. Meta's rate limits use rolling windows of up to an hour. |
 | `WORKER_POLL_INTERVAL_MS` | Optional, worker | `1000` | Milliseconds to wait when the queue is empty. |
 | `RUST_LOG` | Optional, both | `info` | Tracing filter. |
 
-This revision exposes no send-rate or human-reply pause environment
-variables. The Release 0 design specifies a 24-hour default pause per Account.
-The worker poll interval does not control send rate.
+### Delivery guarantees
+
+Postgres shares each Instagram account's send schedule across workers. The
+five-second default is a conservative starting point. Tune it with testers.
+Throttling holds that account's sends and backs the message off by 30
+seconds, doubling up to 15 minutes, until `INSTAGRAM_THROTTLE_BUDGET_SECS`
+(one hour by default) has passed; the account then sends at half speed for a
+while. App-wide throttling (Graph code 4) holds sends of every Instagram
+account. Server errors and failures to reach Meta allow five attempts in
+total, with waits of 10, 20, 40 and 80 seconds, subject to the account's
+interval. Sends to one contact on one Instagram account keep their order
+through every wait. A broken Business connection pauses queued sends for its
+Accounts until a new sign-in restores access; a message that breaks it again
+after that sign-in fails instead of pausing the connection a second time.
+
+Each Account has a unique key for each logical message. The worker commits
+`sending` before HTTP. If it crashes before recording the result or loses
+the response, it records an unknown delivery as failed and skips replay.
+This favors at-most-once delivery for ambiguous outcomes. Failures known to
+happen before transmission (no connection to Meta, a database error while
+preparing the request) release the message for a retry instead. A crash of
+the worker process before transmission can still lose a message. Explicit temporary rejections are retried,
+so a server that delivers a message and then returns a server error can
+still cause a duplicate. There is no end-to-end exactly-once guarantee.
 
 ## Run the image and static files separately
 
