@@ -61,7 +61,7 @@ pub async fn handle(ctx: &WorkerContext, conn: &mut PgConnection, job: &Job) -> 
     // with, so a publish after this point cannot change what this run sends.
     let triggers = automation::live_comment_triggers(conn, account_id).await?;
     let versions: Vec<(Uuid, Uuid)> = triggers.iter().map(|t| (t.id, t.flow_version_id)).collect();
-    let live: Vec<LiveTrigger> = triggers.into_iter().filter_map(live_trigger).collect();
+    let mut live: Vec<LiveTrigger> = triggers.into_iter().filter_map(live_trigger).collect();
     let event = Event::Comment(Comment {
         media_id: comment.media_id.clone(),
         text: comment.text.clone(),
@@ -69,7 +69,20 @@ pub async fn handle(ctx: &WorkerContext, conn: &mut PgConnection, job: &Job) -> 
     });
     let state =
         routing::contact_state(conn, account_id, comment.contact_id, ctx.clock.now()).await?;
-    match route::route(&event, &state, &live) {
+    let decision = loop {
+        let decision = route::route(&event, &state, &live);
+        let Decision::StartRun { automation_id, .. } = &decision else {
+            break decision;
+        };
+        // The automation may have been deactivated or deleted since its
+        // triggers were read: then the comment goes to the remaining ones.
+        if automation::lock_if_active(conn, account_id, *automation_id).await? {
+            break decision;
+        }
+        let gone = *automation_id;
+        live.retain(|t| t.automation_id != gone);
+    };
+    match decision {
         Decision::Record | Decision::PauseContact { .. } => {
             inbound::mark_comment(conn, account_id, id, "recorded", None).await?;
         }

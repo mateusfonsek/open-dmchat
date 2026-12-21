@@ -15,8 +15,10 @@ the wait are one bubble. It has `onReply`, `onTimeout` and `onSkip` outputs.
 
 ## Consequences
 
-- A published flow version is never deleted while any sent message still carries
-  a payload pointing into it.
+- A published flow version is never deleted while its automation exists and any
+  sent message still carries a payload pointing into it; permanently deleting
+  the automation deletes its flow versions, and later taps on its old buttons
+  are ignored and logged.
 - A tap is routed before anything else and cancels another waiting run of the
   same contact (see ADR-0003).
 - A button payload is an HMAC-signed token (instance key) holding `run_id`,

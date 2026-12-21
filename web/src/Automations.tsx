@@ -4,6 +4,8 @@ import {
 	Check,
 	Image,
 	Link2,
+	Pause,
+	Play,
 	Plus,
 	Trash2,
 	Workflow,
@@ -33,6 +35,9 @@ export function Automations({ accountId, t, language }: Props) {
 	const [list, setList] = useState<Automation[]>();
 	const [open, setOpen] = useState<Automation>();
 	const [failed, setFailed] = useState(false);
+	const [notice, setNotice] = useState<string>();
+	const [posts, setPosts] = useState<MediaItem[]>();
+	const needsPosts = !!list?.some((a) => scopeOf(a).scope === "specific");
 	useEffect(() => {
 		let current = true;
 		fetch(base)
@@ -43,7 +48,20 @@ export function Automations({ accountId, t, language }: Props) {
 			current = false;
 		};
 	}, [base]);
+	// Captions for automations on one post; the list works without them.
+	useEffect(() => {
+		if (!needsPosts) return;
+		let current = true;
+		fetch(`/api/accounts/${accountId}/media`)
+			.then((res) => (res.ok ? res.json() : Promise.reject()))
+			.then((data: MediaItem[]) => current && setPosts(data))
+			.catch(() => {});
+		return () => {
+			current = false;
+		};
+	}, [accountId, needsPosts]);
 	async function create() {
+		setNotice(undefined);
 		try {
 			const res = await fetch(base, {
 				method: "POST",
@@ -62,6 +80,18 @@ export function Automations({ accountId, t, language }: Props) {
 		setOpen(saved);
 		setList((items) => items?.map((a) => (a.id === saved.id ? saved : a)));
 	}
+	function deleted(id: string) {
+		setOpen(undefined);
+		setList((items) => items?.filter((a) => a.id !== id));
+		setNotice(t.deleted);
+	}
+	function postLabel(automation: Automation) {
+		const { scope, mediaId } = scopeOf(automation);
+		if (scope === "any") return t.anyPost;
+		if (!mediaId) return t.onePost;
+		const caption = posts?.find((p) => p.id === mediaId)?.caption;
+		return caption || t.post.replace("{id}", mediaId);
+	}
 	if (open)
 		return (
 			<Editor
@@ -70,6 +100,7 @@ export function Automations({ accountId, t, language }: Props) {
 				key={open.id}
 				onBack={() => setOpen(undefined)}
 				onSaved={update}
+				onDeleted={deleted}
 				t={t}
 				language={language}
 			/>
@@ -84,23 +115,25 @@ export function Automations({ accountId, t, language }: Props) {
 				</button>
 			</div>
 			{failed && <p role="alert">{t.failed}</p>}
+			{notice && <p role="status">{notice}</p>}
 			{list === undefined && !failed ? (
 				<p role="status">{t.loading}</p>
 			) : list?.length ? (
 				<ul className="automations">
 					{list.map((a) => (
 						<li key={a.id}>
-							<button className="row" type="button" onClick={() => setOpen(a)}>
+							<button
+								className="row"
+								type="button"
+								onClick={() => {
+									setNotice(undefined);
+									setOpen(a);
+								}}
+							>
 								<Zap size={20} />
 								<strong>{t.templateName}</strong>
-								<span className="scope">
-									{(a.answers as LinkAnswers).post_scope === "any"
-										? t.anyPost
-										: t.onePost}
-								</span>
-								<span className={`badge ${a.status}`}>
-									{t.status[a.status]}
-								</span>
+								<span className="scope">{postLabel(a)}</span>
+								<Status automation={a} t={t} />
 							</button>
 						</li>
 					))}
@@ -124,6 +157,37 @@ function formatDate(timestamp: string | null, language: Language) {
 	return Number.isNaN(date.getTime()) ? "" : date.toLocaleDateString(language);
 }
 
+/**
+ * The post scope that matters for the list: what is published for live
+ * automations (the draft may differ), the saved form for drafts.
+ */
+function scopeOf(automation: Automation): {
+	scope: "specific" | "any";
+	mediaId: string | null;
+} {
+	if (automation.status !== "draft" && automation.live_post_scope)
+		return {
+			scope: automation.live_post_scope,
+			mediaId: automation.live_media_id,
+		};
+	const answers = automation.answers as LinkAnswers;
+	return { scope: answers.post_scope, mediaId: answers.media_id };
+}
+
+/** The status badge, plus "unpublished changes" once something is live. */
+function Status({ automation, t }: { automation: Automation; t: Texts }) {
+	return (
+		<span className="badges">
+			{automation.status !== "draft" && automation.has_unpublished_changes && (
+				<span className="badge changes">{t.unpublished}</span>
+			)}
+			<span className={`badge ${automation.status}`}>
+				{t.status[automation.status]}
+			</span>
+		</span>
+	);
+}
+
 function Errors({ errors, t }: { errors: FieldError[]; t: Texts }) {
 	if (!errors.length) return null;
 	return (
@@ -137,6 +201,7 @@ type EditorProps = Props & {
 	automation: Automation;
 	onBack: () => void;
 	onSaved: (a: Automation) => void;
+	onDeleted: (id: string) => void;
 };
 
 function Editor({
@@ -144,6 +209,7 @@ function Editor({
 	automation,
 	onBack,
 	onSaved,
+	onDeleted,
 	t,
 	language,
 }: EditorProps) {
@@ -171,6 +237,7 @@ function Editor({
 	const [errors, setErrors] = useState<FieldError[]>([]);
 	const [notice, setNotice] = useState<string>();
 	const [busy, setBusy] = useState(false);
+	const [confirming, setConfirming] = useState(false);
 	const [posts, setPosts] = useState<MediaItem[] | null>();
 	useEffect(() => {
 		let current = true;
@@ -233,11 +300,46 @@ function Editor({
 			}
 			if (!res.ok) throw Error();
 			onSaved(await res.json());
-			setNotice(activate ? t.activated : t.saved);
+			setNotice(
+				!activate
+					? t.saved
+					: automation.status === "draft"
+						? t.activated
+						: t.published,
+			);
 		} catch {
 			setNotice(t.failed);
 		} finally {
 			setBusy(false);
+		}
+	}
+
+	/** Deactivate, reactivate or (confirmed) delete. */
+	async function lifecycle(action: "deactivate" | "reactivate" | "delete") {
+		setBusy(true);
+		setNotice(undefined);
+		try {
+			const uri = `/api/accounts/${accountId}/automations/${automation.id}`;
+			const res =
+				action === "delete"
+					? await fetch(uri, { method: "DELETE" })
+					: await fetch(`${uri}/${action}`, { method: "POST" });
+			if (res.status === 409) {
+				setNotice(t.conflict);
+				return;
+			}
+			if (!res.ok) throw Error();
+			if (action === "delete") {
+				onDeleted(automation.id);
+				return;
+			}
+			onSaved(await res.json());
+			setNotice(action === "deactivate" ? t.deactivated : t.activated);
+		} catch {
+			setNotice(t.failed);
+		} finally {
+			setBusy(false);
+			setConfirming(false);
 		}
 	}
 
@@ -257,9 +359,7 @@ function Editor({
 			</button>
 			<div className="heading">
 				<h1>{t.templateName}</h1>
-				<span className={`badge ${automation.status}`}>
-					{t.status[automation.status]}
-				</span>
+				<Status automation={automation} t={t} />
 			</div>
 			<p>{t.templateHint}</p>
 
@@ -577,16 +677,75 @@ function Editor({
 				<button type="submit" disabled={busy}>
 					{t.save}
 				</button>
-				<button
-					className="primary"
-					type="button"
-					disabled={busy}
-					onClick={() => submit(true)}
-				>
-					<Zap size={18} />
-					{automation.status === "active" ? t.publish : t.activate}
-				</button>
+				{automation.status === "inactive" ? (
+					// Publishing never reactivates: reactivate first.
+					<small>{t.inactiveHint}</small>
+				) : (
+					<button
+						className="primary"
+						type="button"
+						disabled={busy}
+						onClick={() => submit(true)}
+					>
+						<Zap size={18} />
+						{automation.status === "draft" ? t.activate : t.publish}
+					</button>
+				)}
 			</div>
+
+			<section className="lifecycle" aria-label={t.manage}>
+				{automation.status === "active" && (
+					<button
+						type="button"
+						disabled={busy}
+						onClick={() => lifecycle("deactivate")}
+					>
+						<Pause size={17} />
+						{t.deactivate}
+					</button>
+				)}
+				{automation.status === "inactive" && (
+					<button
+						type="button"
+						disabled={busy}
+						onClick={() => lifecycle("reactivate")}
+					>
+						<Play size={17} />
+						{t.reactivate}
+					</button>
+				)}
+				{confirming ? (
+					<div className="confirm">
+						<p>{t.deleteConfirm}</p>
+						<button
+							type="button"
+							className="danger"
+							disabled={busy}
+							onClick={() => lifecycle("delete")}
+						>
+							<Trash2 size={17} />
+							{t.deleteForever}
+						</button>
+						<button
+							type="button"
+							disabled={busy}
+							onClick={() => setConfirming(false)}
+						>
+							{t.cancel}
+						</button>
+					</div>
+				) : (
+					<button
+						type="button"
+						className="delete"
+						disabled={busy}
+						onClick={() => setConfirming(true)}
+					>
+						<Trash2 size={17} />
+						{t.delete}
+					</button>
+				)}
+			</section>
 		</form>
 	);
 }

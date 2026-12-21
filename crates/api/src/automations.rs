@@ -1,5 +1,6 @@
 //! Quick Automations of an Account: recent posts for the picker, create from
-//! a template, save the form (draft) and Activate (publish).
+//! a template, save the form (draft), Activate (publish), deactivate,
+//! reactivate and delete.
 //!
 //! Every route is under `/api/accounts/{account_id}` and requires a session
 //! granting that Account; other Accounts' automations answer 404.
@@ -35,11 +36,19 @@ pub fn routes() -> Router<AppState> {
         .route("/accounts/{account_id}/automations", get(list).post(create))
         .route(
             "/accounts/{account_id}/automations/{id}",
-            get(detail).put(save),
+            get(detail).put(save).delete(remove),
         )
         .route(
             "/accounts/{account_id}/automations/{id}/activate",
             post(activate),
+        )
+        .route(
+            "/accounts/{account_id}/automations/{id}/deactivate",
+            post(deactivate),
+        )
+        .route(
+            "/accounts/{account_id}/automations/{id}/reactivate",
+            post(reactivate),
         )
 }
 
@@ -117,6 +126,14 @@ enum AutomationStatus {
 
 #[derive(Serialize, TS)]
 #[ts(export, export_to = "../../../web/src/generated/")]
+#[serde(rename_all = "snake_case")]
+enum PostScopeKind {
+    Specific,
+    Any,
+}
+
+#[derive(Serialize, TS)]
+#[ts(export, export_to = "../../../web/src/generated/")]
 struct Automation {
     id: Uuid,
     status: AutomationStatus,
@@ -130,6 +147,11 @@ struct Automation {
     live_version: Option<i32>,
     /// The saved form differs from what is live (or nothing is live yet).
     has_unpublished_changes: bool,
+    /// Post scope of the published trigger (what actually matches), once
+    /// activated; the draft's may differ.
+    live_post_scope: Option<PostScopeKind>,
+    /// The published trigger's post when its scope is `specific`.
+    live_media_id: Option<String>,
     /// The form was saved at least once, so it can be activated.
     draft_saved: bool,
     /// Incremented by every save; Activate names the revision it publishes.
@@ -153,6 +175,11 @@ impl From<automation::Automation> for Automation {
             answers: a.answers,
             live_version: a.live_version,
             has_unpublished_changes: a.has_unpublished_changes,
+            live_post_scope: a.live_post_scope.as_deref().map(|scope| match scope {
+                "any" => PostScopeKind::Any,
+                _ => PostScopeKind::Specific,
+            }),
+            live_media_id: a.live_media_id,
             draft_saved: a.draft_flow.is_some(),
             revision: a.revision,
             created_at: a.created_at,
@@ -453,6 +480,11 @@ async fn activate(
         .await
         .map_err(db_error)?
         .ok_or(StatusCode::NOT_FOUND)?;
+    // A publish never reactivates: an inactive automation is reactivated
+    // explicitly, so a publish prepared before a deactivation cannot undo it.
+    if found.status == "inactive" {
+        return Err(StatusCode::CONFLICT);
+    }
     let template = load_template(&mut tx, &found).await?;
     let toggles: Toggles = serde_json::from_value(found.toggles.clone()).unwrap_or_default();
     let answers = match &found.answers {
@@ -477,4 +509,87 @@ async fn activate(
         .ok_or(StatusCode::NOT_FOUND)?;
     tx.commit().await.map_err(db_error)?;
     Ok(Json(Automation::from(published)).into_response())
+}
+
+/// Stops an active automation: its triggers stop matching and its runs in
+/// progress are cancelled (`automation_deactivated`), together with any of
+/// its messages still waiting to be sent. Answers 409 unless it is active.
+async fn deactivate(
+    State(app): State<AppState>,
+    headers: HeaderMap,
+    Path((account_id, id)): Path<(Uuid, Uuid)>,
+) -> Result<Json<Automation>, StatusCode> {
+    let mut tx = authorize(&app, &headers, account_id).await?;
+    let found = automation::find_for_update(&mut tx, account_id, id)
+        .await
+        .map_err(db_error)?
+        .ok_or(StatusCode::NOT_FOUND)?;
+    if found.status != "active" {
+        return Err(StatusCode::CONFLICT);
+    }
+    let now = app.clock.now();
+    automation::set_status(&mut tx, account_id, id, "inactive", now)
+        .await
+        .map_err(db_error)?;
+    automation::cancel_runs(
+        &mut tx,
+        account_id,
+        id,
+        automation::AUTOMATION_DEACTIVATED,
+        now,
+    )
+    .await
+    .map_err(db_error)?;
+    let updated = automation::find(&mut tx, account_id, id)
+        .await
+        .map_err(db_error)?
+        .ok_or(StatusCode::NOT_FOUND)?;
+    tx.commit().await.map_err(db_error)?;
+    Ok(Json(updated.into()))
+}
+
+/// Makes an inactive automation live again with the flow version and
+/// triggers it had; unpublished changes stay in the draft. Answers 409 unless
+/// it is inactive.
+async fn reactivate(
+    State(app): State<AppState>,
+    headers: HeaderMap,
+    Path((account_id, id)): Path<(Uuid, Uuid)>,
+) -> Result<Json<Automation>, StatusCode> {
+    let mut tx = authorize(&app, &headers, account_id).await?;
+    let found = automation::find_for_update(&mut tx, account_id, id)
+        .await
+        .map_err(db_error)?
+        .ok_or(StatusCode::NOT_FOUND)?;
+    if found.status != "inactive" || found.live_version.is_none() {
+        return Err(StatusCode::CONFLICT);
+    }
+    automation::set_status(&mut tx, account_id, id, "active", app.clock.now())
+        .await
+        .map_err(db_error)?;
+    let updated = automation::find(&mut tx, account_id, id)
+        .await
+        .map_err(db_error)?
+        .ok_or(StatusCode::NOT_FOUND)?;
+    tx.commit().await.map_err(db_error)?;
+    Ok(Json(updated.into()))
+}
+
+/// Deletes an automation permanently (the web asks for confirmation first).
+/// Its runs in progress are cancelled and nothing more is sent for it.
+async fn remove(
+    State(app): State<AppState>,
+    headers: HeaderMap,
+    Path((account_id, id)): Path<(Uuid, Uuid)>,
+) -> Result<StatusCode, StatusCode> {
+    let mut tx = authorize(&app, &headers, account_id).await?;
+    automation::find_for_update(&mut tx, account_id, id)
+        .await
+        .map_err(db_error)?
+        .ok_or(StatusCode::NOT_FOUND)?;
+    automation::delete(&mut tx, account_id, id, app.clock.now())
+        .await
+        .map_err(db_error)?;
+    tx.commit().await.map_err(db_error)?;
+    Ok(StatusCode::NO_CONTENT)
 }
