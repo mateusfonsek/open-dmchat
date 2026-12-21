@@ -67,6 +67,19 @@ export const messages = {
 		publish: "Publish changes",
 		saved: "Draft saved.",
 		activated: "Active: matching comments now get the link.",
+		published: "Published: new comments use this version.",
+		publishReactivate: "Publish and reactivate",
+		manage: "Manage automation",
+		deactivate: "Deactivate",
+		reactivate: "Reactivate",
+		deactivated:
+			"Inactive: comments no longer start this automation. Runs in progress were cancelled.",
+		delete: "Delete",
+		deleteConfirm:
+			"Delete this automation permanently? Runs in progress are cancelled and this can’t be undone.",
+		deleteForever: "Delete permanently",
+		cancel: "Cancel",
+		deleted: "Automation deleted.",
 		fix: "Some fields need attention.",
 		conflict:
 			"This automation was changed somewhere else. Reload to see the latest version.",
@@ -163,6 +176,19 @@ export const messages = {
 		publish: "Publicar alterações",
 		saved: "Rascunho salvo.",
 		activated: "Ativa: comentários com a palavra-chave já recebem o link.",
+		published: "Publicada: novos comentários usam esta versão.",
+		publishReactivate: "Publicar e reativar",
+		manage: "Gerenciar automação",
+		deactivate: "Desativar",
+		reactivate: "Reativar",
+		deactivated:
+			"Inativa: comentários não iniciam mais esta automação. As execuções em andamento foram canceladas.",
+		delete: "Excluir",
+		deleteConfirm:
+			"Excluir esta automação permanentemente? As execuções em andamento são canceladas e isso não pode ser desfeito.",
+		deleteForever: "Excluir permanentemente",
+		cancel: "Cancelar",
+		deleted: "Automação excluída.",
 		fix: "Alguns campos precisam de atenção.",
 		conflict:
 			"Esta automação foi alterada em outro lugar. Recarregue para ver a versão mais recente.",
