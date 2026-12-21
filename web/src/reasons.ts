@@ -1,0 +1,96 @@
+import type { Language } from "./i18n";
+
+/**
+ * Readable text for every reason the backend stores: why a run was cancelled
+ * (`run.cancel_reason`), why a comment was held back
+ * (`comment_event.hold_reason`) and why a message was not sent
+ * (`outbound_message.error_reason`). Keys are the stored values exactly.
+ *
+ * Adding a reason means adding one entry here; a reason missing from this
+ * table is shown as stored, so a newer backend never breaks the Activity.
+ */
+export const REASONS: Record<string, Record<Language, string>> = {
+	// Run cancel reasons.
+	superseded: {
+		en: "A newer run started for this contact",
+		"pt-BR": "Uma execução mais recente começou para este contato",
+	},
+	human_reply: {
+		en: "You replied to this contact yourself",
+		"pt-BR": "Você respondeu este contato pessoalmente",
+	},
+	max_steps_per_run: {
+		en: "Stopped by the loop guard: too many steps in one run",
+		"pt-BR":
+			"Interrompida pela proteção contra loops: passos demais em uma execução",
+	},
+	automation_deactivated: {
+		en: "The automation was deactivated",
+		"pt-BR": "A automação foi desativada",
+	},
+	automation_deleted: {
+		en: "The automation was deleted",
+		"pt-BR": "A automação foi excluída",
+	},
+	// Comment hold reasons.
+	paused: {
+		en: "The contact is paused",
+		"pt-BR": "O contato está pausado",
+	},
+	max_runs_per_hour: {
+		en: "Too many runs for this contact in the last hour",
+		"pt-BR": "Execuções demais para este contato na última hora",
+	},
+	// Send failure reasons.
+	"private reply already used": {
+		en: "This comment already got its private reply",
+		"pt-BR": "Este comentário já recebeu sua resposta privada",
+	},
+	"contact blocked the account": {
+		en: "The contact blocked the account",
+		"pt-BR": "O contato bloqueou a conta",
+	},
+	"contact unavailable": {
+		en: "The contact can’t receive messages",
+		"pt-BR": "O contato não pode receber mensagens",
+	},
+	"messaging window closed": {
+		en: "The messaging window is closed",
+		"pt-BR": "A janela de mensagens está fechada",
+	},
+	"rejected by Instagram": {
+		en: "Instagram rejected the message",
+		"pt-BR": "O Instagram recusou a mensagem",
+	},
+	"Instagram temporarily unavailable": {
+		en: "Instagram was unavailable after several attempts",
+		"pt-BR": "O Instagram ficou indisponível após várias tentativas",
+	},
+	"Instagram rate limit reached": {
+		en: "Instagram’s sending limit was reached after several attempts",
+		"pt-BR":
+			"O limite de envio do Instagram foi atingido após várias tentativas",
+	},
+	"delivery unknown after interrupted send": {
+		en: "The send was interrupted; it may not have been delivered",
+		"pt-BR": "O envio foi interrompido; talvez não tenha sido entregue",
+	},
+	"delivery unknown after transport error": {
+		en: "Instagram couldn’t be reached; it may not have been delivered",
+		"pt-BR":
+			"Não foi possível acessar o Instagram; talvez não tenha sido entregue",
+	},
+	"channel account changed": {
+		en: "The Account is now connected to another Instagram account",
+		"pt-BR": "A Conta agora está conectada a outra conta do Instagram",
+	},
+	"account disconnected": {
+		en: "The Account was disconnected",
+		"pt-BR": "A Conta foi desconectada",
+	},
+};
+
+/** Readable text for a stored reason; unknown reasons are shown as stored. */
+export function reasonText(reason: string, language: Language): string {
+	return Object.hasOwn(REASONS, reason) ? REASONS[reason][language] : reason;
+}

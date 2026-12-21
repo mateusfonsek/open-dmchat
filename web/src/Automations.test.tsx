@@ -315,4 +315,24 @@ it("keeps edited welcome fields when toggled off and on", async () => {
 		toggles: { welcome_message: true },
 		answers: { welcome_text: "Welcome!", welcome_button_title: "Continue" },
 	});
+
+it("opens each automation's Activity from the list and from the editor", async () => {
+	const calls: string[] = [];
+	vi.stubGlobal(
+		"fetch",
+		vi.fn(async (url: string) => {
+			calls.push(url);
+			if (url.endsWith("/media")) return json([post]);
+			if (url.endsWith("/runs")) return json({ runs: [], next_cursor: null });
+			return json([draft]);
+		}),
+	);
+	render(<Automations accountId="acc" t={messages.en} language="en" />);
+	fireEvent.click(await screen.findByText("Activity"));
+	await screen.findByText("No runs yet. Matching comments will show up here.");
+	expect(calls).toContain("/api/accounts/acc/automations/a1/runs");
+	fireEvent.click(screen.getByText("Automations"));
+	fireEvent.click(await screen.findByText("Comment → DM link"));
+	fireEvent.click(await screen.findByText("Activity"));
+	await screen.findByText("No runs yet. Matching comments will show up here.");
 });

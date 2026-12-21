@@ -597,3 +597,120 @@ button.danger:hover {
 	color: #fff;
 	background: #7f1d16;
 }
+
+/* Activity */
+.automations li {
+	display: flex;
+	align-items: flex-start;
+	gap: 12px;
+}
+.automations li > .activity-link {
+	margin-top: 10px;
+	padding: 3px 0;
+}
+.automations li > .row {
+	flex: 1;
+	min-width: 0;
+}
+.activity-link {
+	color: var(--purple);
+	white-space: nowrap;
+}
+.activity {
+	display: grid;
+	gap: 18px;
+}
+.activity h2 {
+	margin: 8px 0 0;
+	font-size: 18px;
+	letter-spacing: -0.02em;
+}
+.activity > button:last-child {
+	justify-self: start;
+	color: var(--purple);
+}
+.runs,
+.messages {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+	display: grid;
+	gap: 10px;
+}
+.shell .runs .row {
+	margin: 0;
+	padding: 14px 16px;
+	border: 1px solid var(--line);
+	border-radius: 14px;
+	text-align: left;
+}
+.runs time,
+.steps time,
+.reason {
+	color: #636176;
+	font-weight: 500;
+	font-size: 14px;
+}
+.runs .reason {
+	flex-basis: 100%;
+	order: 5;
+}
+.badge.completed,
+.badge.sent {
+	background: #dcf5e6;
+	color: #14663a;
+}
+.badge.cancelled,
+.badge.waiting,
+.badge.running,
+.badge.pending {
+	background: #fff0d5;
+	color: #703d10;
+}
+.badge.failed {
+	background: #fde2e2;
+	color: #8a1c1c;
+}
+.facts {
+	display: grid;
+	grid-template-columns: max-content 1fr;
+	gap: 6px 18px;
+	margin: 0;
+}
+.facts dt {
+	font-weight: 700;
+}
+.facts dd {
+	margin: 0;
+	overflow-wrap: anywhere;
+}
+.steps {
+	margin: 0;
+	padding-left: 22px;
+	display: grid;
+	gap: 6px;
+}
+.steps li time {
+	margin-left: 10px;
+}
+.messages li {
+	border: 1px solid var(--line);
+	border-radius: 14px;
+	padding: 14px 16px;
+	display: grid;
+	gap: 6px;
+}
+.shell .messages .row {
+	padding: 0;
+	margin: 0;
+	border: 0;
+}
+.activity p {
+	margin: 0;
+}
+.messages p {
+	color: inherit;
+	font-size: 16px;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
