@@ -117,11 +117,8 @@ fn sends(app: &TestApp, ig: &str) -> Vec<GraphRequest> {
         .calls_to(GraphMethod::Post, &format!("/{ig}/messages"))
 }
 
-#[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
-async fn like_and_public_reply_precede_private_reply_and_never_loop(pool: PgPool) {
-    let app = TestApp::new(pool).await;
-    let owner = owner(&app, "portfolio", IG).await;
-    let draft = create(&app, &owner).await;
+async fn live_public_actions(app: &TestApp, owner: &Owner) {
+    let draft = create(app, owner).await;
     let id = draft["id"].as_str().unwrap();
     let saved = app
         .send_json(
@@ -139,16 +136,52 @@ async fn like_and_public_reply_precede_private_reply_and_never_loop(pool: PgPool
         .await;
     assert_eq!(saved.status, 200, "{}", saved.text());
     assert_eq!(
-        activate(&app, &owner, id, saved.json()["revision"].as_i64().unwrap())
+        activate(app, owner, id, saved.json()["revision"].as_i64().unwrap())
             .await
             .status,
         200
     );
+}
+
+#[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
+async fn only_public_replies_share_the_root_of_a_thread(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let owner = owner(&app, "portfolio", IG).await;
+    live_public_actions(&app, &owner).await;
+    comment(&app, IG, Comment::new("root", "link")).await;
+    comment(&app, IG, Comment::new("child", "link").reply_to("root")).await;
+    assert_eq!(
+        app.graph.calls_to(GraphMethod::Post, "/root/replies").len(),
+        2
+    );
+    assert!(
+        app.graph
+            .calls_to(GraphMethod::Post, "/child/replies")
+            .is_empty()
+    );
+    let likes = app
+        .graph
+        .calls_to(GraphMethod::Post, &format!("/{IG}/likes"));
+    let messages = sends(&app, IG);
+    for (index, id) in ["root", "child"].into_iter().enumerate() {
+        assert_eq!(likes[index].body, Some(json!({"comment_id": id})));
+        assert_eq!(
+            messages[index].body.as_ref().unwrap()["recipient"],
+            json!({"comment_id": id})
+        );
+    }
+}
+
+#[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
+async fn like_and_public_reply_precede_private_reply_and_never_loop(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let owner = owner(&app, "portfolio", IG).await;
+    live_public_actions(&app, &owner).await;
     let before = app.graph.calls().len();
     comment(&app, IG, Comment::new("c1", "NO link")).await;
     assert_eq!(app.graph.calls().len(), before);
     app.graph
-        .respond(GraphMethod::Post, "/c2/replies", json!({"id": "c3"}));
+        .respond(GraphMethod::Post, "/parent/replies", json!({"id": "c3"}));
     for _ in 0..2 {
         comment(&app, IG, Comment::new("c2", "link").reply_to("parent")).await;
     }
@@ -158,7 +191,7 @@ async fn like_and_public_reply_precede_private_reply_and_never_loop(pool: PgPool
     assert!(actions.iter().all(|r| r.method == GraphMethod::Post));
     assert_eq!(actions[0].path, format!("/{IG}/likes"));
     assert_eq!(actions[0].body, Some(json!({"comment_id": "c2"})));
-    assert_eq!(actions[1].path, "/c2/replies");
+    assert_eq!(actions[1].path, "/parent/replies");
     assert_eq!(actions[1].body, Some(json!({"message": "Link sent!"})));
     assert_eq!(actions[2].path, format!("/{IG}/messages"));
     assert_eq!(
@@ -169,7 +202,7 @@ async fn like_and_public_reply_precede_private_reply_and_never_loop(pool: PgPool
     comment(
         &app,
         IG,
-        Comment::new("c3", "Link sent!").by(IG).reply_to("c2"),
+        Comment::new("c3", "Link sent!").by(IG).reply_to("parent"),
     )
     .await;
     assert_eq!(app.graph.calls().len(), calls.len());
@@ -181,8 +214,20 @@ async fn like_and_public_reply_precede_private_reply_and_never_loop(pool: PgPool
         .await
         .unwrap();
     assert_eq!(runs, 1);
-    let kinds: Vec<String> = sqlx::query_scalar("SELECT kind FROM outbound_message WHERE status = 'sent' AND comment_id = 'c2' ORDER BY kind").fetch_all(&mut *tx).await.unwrap();
-    assert_eq!(kinds, ["like", "private_reply", "public_reply"]);
+    let targets: Vec<(String, String)> = sqlx::query_as(
+        "SELECT kind, comment_id FROM outbound_message WHERE status = 'sent' ORDER BY kind",
+    )
+    .fetch_all(&mut *tx)
+    .await
+    .unwrap();
+    assert_eq!(
+        targets,
+        [
+            ("like".into(), "c2".into()),
+            ("private_reply".into(), "c2".into()),
+            ("public_reply".into(), "parent".into()),
+        ]
+    );
 }
 
 #[sqlx::test(migrator = "dmchat_db::MIGRATOR")]

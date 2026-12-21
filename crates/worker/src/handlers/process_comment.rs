@@ -189,7 +189,8 @@ async fn start_run(
                 (
                     *node,
                     "public_reply",
-                    Some(comment.comment_id.as_str()),
+                    // Keep public replies on the root of the thread.
+                    Some(comment.parent_id.as_deref().unwrap_or(&comment.comment_id)),
                     Some(json!({"text": text})),
                 )
             }

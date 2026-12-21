@@ -19,7 +19,7 @@ pub const PURGE: &str = "purge";
 /// contact. Payload: `{"comment_event_id": "<uuid>"}`.
 pub const PROCESS_COMMENT: &str = "process_comment";
 
-/// Deliver one outbound message (outbox). Account job, not partitioned: it
-/// calls Meta and must not hold the contact lock (ADR-0004).
+/// Deliver one outbound message (outbox). Partition by run (`send:{run_id}`)
+/// to preserve effect order. Calls to Meta never hold the contact lock (ADR-0004).
 /// Payload: `{"outbound_message_id": "<uuid>"}`.
 pub const SEND_OUTBOUND: &str = "send_outbound";
