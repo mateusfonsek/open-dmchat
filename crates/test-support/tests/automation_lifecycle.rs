@@ -623,6 +623,27 @@ async fn sent_message_ids_outlive_a_deleted_automation_for_30_days(pool: PgPool)
     // Another Account never sees it.
     assert!(!is_ours(&app, other, "synthetic-mid-1").await);
 
+    // Its echo, delivered after the delete, is still DMChat's own message,
+    // not a human reply: the contact is not paused.
+    let echo = dmchat_test_support::fixtures::echo(
+        IG,
+        dmchat_test_support::fixtures::CONTACT_ID,
+        "synthetic-mid-1",
+        "Here is the guide",
+    );
+    assert_eq!(app.post_webhook(&echo).await.status, 200);
+    app.drain_jobs().await;
+    let mut tx = dmchat_db::account::begin(&app.pool, owner.account)
+        .await
+        .unwrap();
+    let paused: Vec<Option<chrono::DateTime<chrono::Utc>>> =
+        sqlx::query_scalar("SELECT paused_until FROM contact")
+            .fetch_all(&mut *tx)
+            .await
+            .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(paused, [None]);
+
     // Purged with the raw events after 30 days.
     app.advance(Duration::days(30) + Duration::hours(1));
     let handled = app.drain_jobs().await;
