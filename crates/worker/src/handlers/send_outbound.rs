@@ -47,7 +47,7 @@ pub async fn reserve(
             id,
             None,
             None,
-            "delivery unknown after interrupted send",
+            run::DELIVERY_UNKNOWN_AFTER_INTERRUPTED_SEND,
         )
         .await?;
     }
@@ -169,7 +169,7 @@ pub async fn handle(ctx: &WorkerContext, conn: &mut PgConnection, job: &Job) -> 
                 id,
                 None,
                 None,
-                "delivery unknown after transport error",
+                run::DELIVERY_UNKNOWN_AFTER_TRANSPORT_ERROR,
             )
             .await?;
         }
@@ -387,7 +387,7 @@ pub async fn settle(
         (true, true) => None,
         (true, false) => Some("could not prepare the send"),
         (false, true) => return Ok(()),
-        (false, false) => Some("delivery unknown after interrupted send"),
+        (false, false) => Some(run::DELIVERY_UNKNOWN_AFTER_INTERRUPTED_SEND),
     };
     run::settle_send(conn, account_id, id, job.id, failure).await?;
     Ok(())

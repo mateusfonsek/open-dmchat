@@ -17,4 +17,9 @@ username: string | null,
 /**
  * Messages of the run that ended without being sent.
  */
-failed_messages: number, started_at: string, ended_at: string | null, };
+failed_messages: number, 
+/**
+ * Messages whose delivery is unknown: the request went out but its
+ * answer was lost, so Instagram may have delivered them.
+ */
+unknown_messages: number, started_at: string, ended_at: string | null, };

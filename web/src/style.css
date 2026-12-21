@@ -661,6 +661,7 @@ button.danger:hover {
 	color: #14663a;
 }
 .badge.cancelled,
+.badge.unknown,
 .badge.waiting,
 .badge.running,
 .badge.pending {
@@ -705,10 +706,10 @@ button.danger:hover {
 	margin: 0;
 	border: 0;
 }
-.activity p {
+.shell .activity p {
 	margin: 0;
 }
-.messages p {
+.activity .messages p {
 	color: inherit;
 	font-size: 16px;
 	white-space: pre-wrap;

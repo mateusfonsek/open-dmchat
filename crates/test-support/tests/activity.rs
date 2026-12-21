@@ -2,7 +2,7 @@
 //! messages and reasons, read through the API.
 
 use chrono::Duration;
-use dmchat_channel_instagram::graph::GraphMethod;
+use dmchat_channel_instagram::graph::{GraphError, GraphMethod};
 use dmchat_test_support::{
     TestApp,
     fixtures::{Comment, MEDIA_ID},
@@ -371,4 +371,63 @@ async fn activity_of_one_account_is_never_visible_from_another(pool: PgPool) {
         .await;
     assert_eq!(res.status, 404);
     assert!(runs(&app, &a, &other).await.is_empty());
+}
+
+#[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
+async fn ambiguous_deliveries_show_as_unknown_not_as_not_sent(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let owner = owner(&app, "portfolio", IG).await;
+    let automation = live_automation(&app, &owner, json!({})).await;
+    let path = format!("/{IG}/messages");
+
+    // The request went out but its answer never came back.
+    app.graph.fail(
+        GraphMethod::Post,
+        &path,
+        GraphError::Transport("response timed out".into()),
+    );
+    comment(
+        &app,
+        IG,
+        Comment::new("timeout", "link").by("9000000000000001"),
+    )
+    .await;
+    deliver(&app).await;
+
+    // Instagram accepted the request, then the worker lost the result.
+    sqlx::raw_sql(
+        "CREATE FUNCTION lose_result() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN RAISE EXCEPTION 'lost result'; END $$;
+        CREATE TRIGGER lose_result BEFORE UPDATE ON outbound_message
+        FOR EACH ROW WHEN (NEW.status = 'sent') EXECUTE FUNCTION lose_result()",
+    )
+    .execute(&app.pool)
+    .await
+    .unwrap();
+    comment(
+        &app,
+        IG,
+        Comment::new("crash", "link").by("9000000000000002"),
+    )
+    .await;
+    deliver(&app).await;
+    sqlx::query("DROP TRIGGER lose_result ON outbound_message")
+        .execute(&app.pool)
+        .await
+        .unwrap();
+    app.advance(Duration::minutes(6));
+    app.drain_jobs().await;
+
+    let list = runs(&app, &owner, &automation).await;
+    assert_eq!(list.len(), 2);
+    for (run_summary, reason) in list.iter().zip([
+        "delivery unknown after interrupted send",
+        "delivery unknown after transport error",
+    ]) {
+        assert_eq!(run_summary["failed_messages"], 0);
+        assert_eq!(run_summary["unknown_messages"], 1);
+        let detail = run(&app, &owner, &automation, run_summary).await;
+        assert_eq!(detail["messages"][0]["status"], "unknown");
+        assert_eq!(detail["messages"][0]["error_reason"], reason);
+    }
 }

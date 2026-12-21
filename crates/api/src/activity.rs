@@ -14,7 +14,7 @@ use axum::{
     routing::get,
 };
 use chrono::{DateTime, Utc};
-use dmchat_db::{activity, automation};
+use dmchat_db::{activity, automation, run};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 use uuid::Uuid;
@@ -72,6 +72,9 @@ struct RunSummary {
     username: Option<String>,
     /// Messages of the run that ended without being sent.
     failed_messages: u32,
+    /// Messages whose delivery is unknown: the request went out but its
+    /// answer was lost, so Instagram may have delivered them.
+    unknown_messages: u32,
     #[ts(type = "string")]
     started_at: DateTime<Utc>,
     #[ts(type = "string | null")]
@@ -150,6 +153,7 @@ async fn list(
                 error: r.error,
                 username: r.username,
                 failed_messages: u32::try_from(r.failed_messages).unwrap_or(u32::MAX),
+                unknown_messages: u32::try_from(r.unknown_messages).unwrap_or(u32::MAX),
                 started_at: r.created_at,
                 ended_at: r.ended_at,
             })
@@ -177,6 +181,9 @@ enum MessageStatus {
     Sent,
     /// Ended without being sent; `error_reason` says why.
     Failed,
+    /// The send was attempted but its outcome was lost: Instagram may have
+    /// delivered it. `error_reason` says what happened.
+    Unknown,
 }
 
 #[derive(Serialize, TS)]
@@ -264,6 +271,13 @@ async fn detail(
                 kind: m.kind,
                 status: match m.status.as_str() {
                     "sent" => MessageStatus::Sent,
+                    "failed"
+                        if m.error_reason
+                            .as_deref()
+                            .is_some_and(|r| run::DELIVERY_UNKNOWN.contains(&r)) =>
+                    {
+                        MessageStatus::Unknown
+                    }
                     "failed" => MessageStatus::Failed,
                     _ => MessageStatus::Pending,
                 },

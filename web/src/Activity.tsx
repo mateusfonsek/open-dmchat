@@ -11,6 +11,8 @@ type Props = {
 	automationId: string;
 	t: Texts;
 	language: Language;
+	/** Where the back button leads. */
+	backLabel: string;
 	onBack: () => void;
 };
 
@@ -42,6 +44,7 @@ export function Activity({
 	automationId,
 	t,
 	language,
+	backLabel,
 	onBack,
 }: Props) {
 	const base = `/api/accounts/${accountId}/automations/${automationId}/runs`;
@@ -88,7 +91,7 @@ export function Activity({
 		<div className="activity">
 			<button className="back" type="button" onClick={onBack}>
 				<ArrowLeft size={17} />
-				{t.back}
+				{backLabel}
 			</button>
 			<div className="heading">
 				<h1>
@@ -128,6 +131,13 @@ export function Activity({
 											<span className="badge failed">
 												{fill(a.failedMessages, {
 													count: run.failed_messages,
+												})}
+											</span>
+										)}
+										{run.unknown_messages > 0 && (
+											<span className="badge unknown">
+												{fill(a.unknownMessages, {
+													count: run.unknown_messages,
 												})}
 											</span>
 										)}
@@ -241,7 +251,8 @@ function Run({
 										</span>
 									</div>
 									{message.text && <p>{message.text}</p>}
-									{message.status === "failed" && (
+									{(message.status === "failed" ||
+										message.status === "unknown") && (
 										<small className="reason">
 											{message.error_reason
 												? reasonText(message.error_reason, language)

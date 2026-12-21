@@ -178,6 +178,16 @@ pub async fn mark_sent(
     Ok(())
 }
 
+/// Failure reasons recorded when Instagram may have received the message:
+/// the request went out but its answer was lost. Activity shows these as
+/// "delivery unknown", never as "not sent".
+pub const DELIVERY_UNKNOWN_AFTER_INTERRUPTED_SEND: &str = "delivery unknown after interrupted send";
+pub const DELIVERY_UNKNOWN_AFTER_TRANSPORT_ERROR: &str = "delivery unknown after transport error";
+pub const DELIVERY_UNKNOWN: [&str; 2] = [
+    DELIVERY_UNKNOWN_AFTER_INTERRUPTED_SEND,
+    DELIVERY_UNKNOWN_AFTER_TRANSPORT_ERROR,
+];
+
 /// Records a permanent failure with a readable reason.
 pub async fn mark_failed(
     conn: &mut PgConnection,

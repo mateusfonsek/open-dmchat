@@ -26,6 +26,9 @@ pub struct RunSummary {
     pub username: Option<String>,
     /// Outbound messages of the run that ended without being sent.
     pub failed_messages: i64,
+    /// Outbound messages Instagram may or may not have received
+    /// ([`crate::run::DELIVERY_UNKNOWN`]).
+    pub unknown_messages: i64,
     pub created_at: DateTime<Utc>,
     pub ended_at: Option<DateTime<Utc>>,
 }
@@ -50,7 +53,12 @@ pub async fn runs(
         "SELECT r.id, r.status, r.cancel_reason, r.error, {USERNAME},
                 (SELECT count(*) FROM outbound_message m
                   WHERE m.account_id = r.account_id AND m.run_id = r.id
-                    AND m.status = 'failed') AS failed_messages,
+                    AND m.status = 'failed'
+                    AND coalesce(m.error_reason, '') <> ALL ($6)) AS failed_messages,
+                (SELECT count(*) FROM outbound_message m
+                  WHERE m.account_id = r.account_id AND m.run_id = r.id
+                    AND m.status = 'failed'
+                    AND m.error_reason = ANY ($6)) AS unknown_messages,
                 r.created_at, r.ended_at
            FROM run r
           WHERE r.account_id = $1 AND r.automation_id = $2
@@ -63,6 +71,7 @@ pub async fn runs(
     .bind(after.map(|c| c.created_at))
     .bind(after.map(|c| c.id))
     .bind(limit)
+    .bind(&crate::run::DELIVERY_UNKNOWN[..])
     .fetch_all(conn)
     .await
 }

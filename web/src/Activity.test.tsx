@@ -19,6 +19,7 @@ const summary = (id: string, extra: object) => ({
 	error: null,
 	username: `contact_${id}`,
 	failed_messages: 0,
+	unknown_messages: 0,
 	started_at: "2030-01-01T10:00:00Z",
 	ended_at: "2030-01-01T10:00:01Z",
 	...extra,
@@ -65,6 +66,18 @@ const detail = {
 			queued_at: "2030-01-01T10:00:00Z",
 			sent_at: null,
 		},
+		{
+			id: "m3",
+			node_id: "n2",
+			kind: "message",
+			status: "unknown",
+			text: "Follow-up",
+			error_reason: "delivery unknown after transport error",
+			error_code: null,
+			error_subcode: null,
+			queued_at: "2030-01-01T10:00:00Z",
+			sent_at: null,
+		},
 	],
 };
 
@@ -83,7 +96,7 @@ function server() {
 			}
 			return json({
 				runs: [
-					summary("r1", { failed_messages: 1 }),
+					summary("r1", { failed_messages: 1, unknown_messages: 1 }),
 					summary("r2", {
 						outcome: "cancelled",
 						cancel_reason: "superseded",
@@ -108,6 +121,7 @@ const show = (language: "en" | "pt-BR" = "en") =>
 			automationId="aut"
 			t={messages[language]}
 			language={language}
+			backLabel={messages[language].back}
 			onBack={() => {}}
 		/>,
 	);
@@ -118,6 +132,8 @@ it("lists runs with contact, outcome and readable reasons, newest page first", a
 	expect(await screen.findByText("@contact_r1")).toBeTruthy();
 	expect(urls[0]).toBe("/api/accounts/acc/automations/aut/runs");
 	expect(screen.getByText("1 not sent")).toBeTruthy();
+	// A lost answer is not claimed as "not sent".
+	expect(screen.getByText("1 delivery unknown")).toBeTruthy();
 	expect(screen.getByText("A newer run started for this contact")).toBeTruthy();
 	// An unknown reason is shown as stored, and a missing username is named.
 	expect(screen.getByText("a_future_reason")).toBeTruthy();
@@ -144,6 +160,13 @@ it("opens a run with its steps, messages and send errors", async () => {
 			"This comment already got its private reply (Instagram error -1/2534023)",
 		),
 	).toBeTruthy();
+	expect(screen.getByText("Delivery unknown")).toBeTruthy();
+	expect(
+		screen.getByText(
+			"Instagram’s answer was lost; it may have delivered the message",
+		),
+	).toBeTruthy();
+	expect(screen.getAllByText("Not sent")).toHaveLength(1);
 	fireEvent.click(screen.getByText("Activity"));
 	expect(await screen.findByText("@contact_r2")).toBeTruthy();
 });
