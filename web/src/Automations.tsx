@@ -37,9 +37,7 @@ export function Automations({ accountId, t, language }: Props) {
 	const [failed, setFailed] = useState(false);
 	const [notice, setNotice] = useState<string>();
 	const [posts, setPosts] = useState<MediaItem[]>();
-	const needsPosts = !!list?.some(
-		(a) => (a.answers as LinkAnswers).post_scope === "specific",
-	);
+	const needsPosts = !!list?.some((a) => scopeOf(a).scope === "specific");
 	useEffect(() => {
 		let current = true;
 		fetch(base)
@@ -87,10 +85,12 @@ export function Automations({ accountId, t, language }: Props) {
 		setList((items) => items?.filter((a) => a.id !== id));
 		setNotice(t.deleted);
 	}
-	function postLabel(answers: LinkAnswers) {
-		if (answers.post_scope === "any") return t.anyPost;
-		const caption = posts?.find((p) => p.id === answers.media_id)?.caption;
-		return caption || t.onePost;
+	function postLabel(automation: Automation) {
+		const { scope, mediaId } = scopeOf(automation);
+		if (scope === "any") return t.anyPost;
+		if (!mediaId) return t.onePost;
+		const caption = posts?.find((p) => p.id === mediaId)?.caption;
+		return caption || t.post.replace("{id}", mediaId);
 	}
 	if (open)
 		return (
@@ -132,9 +132,7 @@ export function Automations({ accountId, t, language }: Props) {
 							>
 								<Zap size={20} />
 								<strong>{t.templateName}</strong>
-								<span className="scope">
-									{postLabel(a.answers as LinkAnswers)}
-								</span>
+								<span className="scope">{postLabel(a)}</span>
 								<Status automation={a} t={t} />
 							</button>
 						</li>
@@ -157,6 +155,23 @@ function formatDate(timestamp: string | null, language: Language) {
 	// Graph timestamps end in +0000, which not every engine parses.
 	const date = new Date(timestamp.replace(/([+-]\d{2})(\d{2})$/, "$1:$2"));
 	return Number.isNaN(date.getTime()) ? "" : date.toLocaleDateString(language);
+}
+
+/**
+ * The post scope that matters for the list: what is published for live
+ * automations (the draft may differ), the saved form for drafts.
+ */
+function scopeOf(automation: Automation): {
+	scope: "specific" | "any";
+	mediaId: string | null;
+} {
+	if (automation.status !== "draft" && automation.live_post_scope)
+		return {
+			scope: automation.live_post_scope,
+			mediaId: automation.live_media_id,
+		};
+	const answers = automation.answers as LinkAnswers;
+	return { scope: answers.post_scope, mediaId: answers.media_id };
 }
 
 /** The status badge, plus "unpublished changes" once something is live. */
@@ -662,19 +677,20 @@ function Editor({
 				<button type="submit" disabled={busy}>
 					{t.save}
 				</button>
-				<button
-					className="primary"
-					type="button"
-					disabled={busy}
-					onClick={() => submit(true)}
-				>
-					<Zap size={18} />
-					{automation.status === "draft"
-						? t.activate
-						: automation.status === "active"
-							? t.publish
-							: t.publishReactivate}
-				</button>
+				{automation.status === "inactive" ? (
+					// Publishing never reactivates: reactivate first.
+					<small>{t.inactiveHint}</small>
+				) : (
+					<button
+						className="primary"
+						type="button"
+						disabled={busy}
+						onClick={() => submit(true)}
+					>
+						<Zap size={18} />
+						{automation.status === "draft" ? t.activate : t.publish}
+					</button>
+				)}
 			</div>
 
 			<section className="lifecycle" aria-label={t.manage}>

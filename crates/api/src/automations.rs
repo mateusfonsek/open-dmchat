@@ -126,6 +126,14 @@ enum AutomationStatus {
 
 #[derive(Serialize, TS)]
 #[ts(export, export_to = "../../../web/src/generated/")]
+#[serde(rename_all = "snake_case")]
+enum PostScopeKind {
+    Specific,
+    Any,
+}
+
+#[derive(Serialize, TS)]
+#[ts(export, export_to = "../../../web/src/generated/")]
 struct Automation {
     id: Uuid,
     status: AutomationStatus,
@@ -139,6 +147,11 @@ struct Automation {
     live_version: Option<i32>,
     /// The saved form differs from what is live (or nothing is live yet).
     has_unpublished_changes: bool,
+    /// Post scope of the published trigger (what actually matches), once
+    /// activated; the draft's may differ.
+    live_post_scope: Option<PostScopeKind>,
+    /// The published trigger's post when its scope is `specific`.
+    live_media_id: Option<String>,
     /// The form was saved at least once, so it can be activated.
     draft_saved: bool,
     /// Incremented by every save; Activate names the revision it publishes.
@@ -162,6 +175,11 @@ impl From<automation::Automation> for Automation {
             answers: a.answers,
             live_version: a.live_version,
             has_unpublished_changes: a.has_unpublished_changes,
+            live_post_scope: a.live_post_scope.as_deref().map(|scope| match scope {
+                "any" => PostScopeKind::Any,
+                _ => PostScopeKind::Specific,
+            }),
+            live_media_id: a.live_media_id,
             draft_saved: a.draft_flow.is_some(),
             revision: a.revision,
             created_at: a.created_at,
@@ -462,6 +480,11 @@ async fn activate(
         .await
         .map_err(db_error)?
         .ok_or(StatusCode::NOT_FOUND)?;
+    // A publish never reactivates: an inactive automation is reactivated
+    // explicitly, so a publish prepared before a deactivation cannot undo it.
+    if found.status == "inactive" {
+        return Err(StatusCode::CONFLICT);
+    }
     let template = load_template(&mut tx, &found).await?;
     let toggles: Toggles = serde_json::from_value(found.toggles.clone()).unwrap_or_default();
     let answers = match &found.answers {

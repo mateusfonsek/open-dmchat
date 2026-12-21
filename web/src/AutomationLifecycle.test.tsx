@@ -25,6 +25,8 @@ const base: Automation = {
 		link_buttons: [{ title: "Open link", url: "https://example.com/guide" }],
 	},
 	live_version: 1,
+	live_post_scope: "specific",
+	live_media_id: "8000000000000001",
 	has_unpublished_changes: false,
 	draft_saved: true,
 	revision: 1,
@@ -38,13 +40,16 @@ const automations: Automation[] = [
 		id: "a2",
 		status: "inactive",
 		has_unpublished_changes: true,
-		answers: { ...base.answers, post_scope: "any", media_id: null },
+		live_post_scope: "any",
+		live_media_id: null,
 	},
 	{
 		...base,
 		id: "a3",
 		status: "draft",
 		live_version: null,
+		live_post_scope: null,
+		live_media_id: null,
 		has_unpublished_changes: true,
 		answers: { ...base.answers, media_id: "8000000000000009" },
 	},
@@ -91,7 +96,7 @@ it("lists each automation with its status, post and unpublished changes", async 
 	expect(rows.map((r) => r.textContent)).toEqual([
 		expect.stringContaining("Active"),
 		expect.stringContaining("Any post"),
-		expect.stringContaining("One post"),
+		expect.stringContaining("Post 8000000000000009"),
 	]);
 	// The post's caption once the posts are loaded.
 	await screen.findByText("New guide");
@@ -127,7 +132,9 @@ it("deactivates and reactivates an automation", async () => {
 		url: "/api/accounts/acc/automations/a1/deactivate",
 	});
 	screen.getByText("Inactive");
-	screen.getByText("Publish and reactivate");
+	// Publishing never reactivates.
+	screen.getByText("Reactivate to publish changes.");
+	expect(screen.queryByText("Publish changes")).toBeNull();
 
 	fireEvent.click(screen.getByText("Reactivate"));
 	await screen.findByText("Active: matching comments now get the link.");
@@ -174,4 +181,21 @@ it("asks for the deletion in Brazilian Portuguese", async () => {
 	);
 	fireEvent.click(screen.getByText("Excluir permanentemente"));
 	await screen.findByText("Automação excluída.");
+});
+
+it("shows the published post, not the draft's, for live automations", async () => {
+	const live = {
+		...base,
+		has_unpublished_changes: true,
+		answers: { ...base.answers, post_scope: "any", media_id: null },
+	};
+	vi.stubGlobal(
+		"fetch",
+		vi.fn(async (url: string) =>
+			url.endsWith("/media") ? json([post]) : json([live]),
+		),
+	);
+	render(<Automations accountId="acc" t={messages.en} language="en" />);
+	await screen.findByText("New guide");
+	expect(screen.queryByText("Any post")).toBeNull();
 });

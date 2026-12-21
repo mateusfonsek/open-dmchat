@@ -10,6 +10,7 @@ pub mod contact;
 pub mod inbound;
 pub mod raw_event;
 pub mod run;
+pub mod sent_message;
 pub mod template;
 
 use sqlx::postgres::{PgPool, PgPoolOptions};

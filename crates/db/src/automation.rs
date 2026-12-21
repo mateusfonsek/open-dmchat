@@ -21,6 +21,10 @@ pub struct Automation {
     pub live_version: Option<i32>,
     /// The draft differs from the live flow version (or nothing is live yet).
     pub has_unpublished_changes: bool,
+    /// Post scope (`specific` or `any`) of the live trigger, if published.
+    pub live_post_scope: Option<String>,
+    /// Post of the live trigger when its scope is `specific`.
+    pub live_media_id: Option<String>,
     /// Incremented by every save.
     pub revision: i32,
     pub created_at: DateTime<Utc>,
@@ -32,9 +36,15 @@ const SELECT: &str = "SELECT a.id, a.status, a.template_id, a.template_version, 
         (v.id IS NULL OR a.draft_flow IS DISTINCT FROM v.flow
          OR jsonb_build_object('toggles', a.toggles, 'answers', a.answers) IS DISTINCT FROM v.source
         ) AS has_unpublished_changes,
+        t.post_scope AS live_post_scope, t.media_id AS live_media_id,
         a.revision, a.created_at, a.updated_at
    FROM automation a
-   LEFT JOIN flow_version v ON v.account_id = a.account_id AND v.id = a.live_flow_version_id";
+   LEFT JOIN flow_version v ON v.account_id = a.account_id AND v.id = a.live_flow_version_id
+   LEFT JOIN LATERAL (
+        SELECT post_scope, media_id FROM trigger
+         WHERE account_id = a.account_id AND automation_id = a.id
+         ORDER BY created_at LIMIT 1
+   ) t ON true";
 
 pub struct NewAutomation<'a> {
     pub template_id: &'a str,
@@ -263,6 +273,8 @@ pub const AUTOMATION_DELETED: &str = "automation_deleted";
 /// Sets the status of an automation. Call it after [`find_for_update`].
 /// The live triggers stay in place: [`live_comment_triggers`] only returns
 /// those of active automations, so reactivating restores them as they were.
+/// Bumps the revision, so a publish prepared before the change (naming the
+/// old revision) is refused.
 pub async fn set_status(
     conn: &mut PgConnection,
     account_id: Uuid,
@@ -271,7 +283,8 @@ pub async fn set_status(
     now: DateTime<Utc>,
 ) -> sqlx::Result<()> {
     sqlx::query(
-        "UPDATE automation SET status = $3, updated_at = $4 WHERE account_id = $1 AND id = $2",
+        "UPDATE automation SET status = $3, updated_at = $4, revision = revision + 1
+          WHERE account_id = $1 AND id = $2",
     )
     .bind(account_id)
     .bind(id)
@@ -311,16 +324,7 @@ pub async fn cancel_runs(
     .execute(&mut *conn)
     .await?
     .rows_affected();
-    sqlx::query(
-        "UPDATE outbound_message SET status = 'failed', error_reason = $3
-          WHERE account_id = $1 AND status = 'pending'
-            AND run_id IN (SELECT id FROM run WHERE account_id = $1 AND automation_id = $2)",
-    )
-    .bind(account_id)
-    .bind(id)
-    .bind(reason)
-    .execute(conn)
-    .await?;
+    crate::run::withdraw_pending_of_automation(conn, account_id, id, reason).await?;
     Ok(cancelled)
 }
 
@@ -365,4 +369,26 @@ pub async fn delete(
         .execute(conn)
         .await?;
     Ok(())
+}
+
+/// Share-locks the automation until the transaction ends and tells whether
+/// it is still active. Routing calls it before starting a run of the
+/// automation it picked from [`live_comment_triggers`]: a deactivation or
+/// deletion committed since then answers `false` (route again without it),
+/// and one not yet committed waits until the run is committed, then cancels
+/// or deletes it.
+pub async fn lock_if_active(
+    conn: &mut PgConnection,
+    account_id: Uuid,
+    id: Uuid,
+) -> sqlx::Result<bool> {
+    let found: Option<i32> = sqlx::query_scalar(
+        "SELECT 1 FROM automation WHERE account_id = $1 AND id = $2 AND status = 'active'
+            FOR SHARE",
+    )
+    .bind(account_id)
+    .bind(id)
+    .fetch_optional(conn)
+    .await?;
+    Ok(found.is_some())
 }

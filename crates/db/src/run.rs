@@ -267,8 +267,10 @@ pub const OUTBOUND_TERMINAL: &str = "('sent', 'failed')";
 
 /// SQL predicate: `$2` (a platform message id) is one of DMChat's recorded
 /// sends for Account `$1`. The single place that answers "was this message
-/// sent by DMChat?".
-const OUR_SEND: &str = "EXISTS (SELECT 1 FROM outbound_message
+/// sent by DMChat?". It reads the sent-message ledger, which the database
+/// writes in the same transaction that records a send as sent and which
+/// outlives a deleted automation's outbox rows (purged after 30 days).
+const OUR_SEND: &str = "EXISTS (SELECT 1 FROM sent_message
                                  WHERE account_id = $1 AND platform_message_id = $2)";
 
 /// Whether `platform_message_id` is one of DMChat's recorded sends.
@@ -348,11 +350,9 @@ pub async fn withdraw_pending(
     reason: &str,
     runs_only: bool,
 ) -> sqlx::Result<u64> {
-    let result = sqlx::query(
-        "UPDATE outbound_message SET status = 'failed', error_reason = $3
-          WHERE account_id = $1 AND contact_id = $2 AND status = 'pending'
-            AND (NOT $4 OR run_id IS NOT NULL)",
-    )
+    let result = sqlx::query(&format!(
+        "{WITHDRAW_PENDING} AND contact_id = $2 AND (NOT $4 OR run_id IS NOT NULL)"
+    ))
     .bind(account_id)
     .bind(contact_id)
     .bind(reason)
@@ -361,6 +361,33 @@ pub async fn withdraw_pending(
     .await?;
     Ok(result.rows_affected())
 }
+
+/// Withdraws, like [`withdraw_pending`], the pending messages of every run
+/// of an automation (`automation_deactivated`, `automation_deleted`),
+/// including runs that already ended: a run that completed at once may
+/// still have messages waiting.
+pub async fn withdraw_pending_of_automation(
+    conn: &mut PgConnection,
+    account_id: Uuid,
+    automation_id: Uuid,
+    reason: &str,
+) -> sqlx::Result<u64> {
+    let result = sqlx::query(&format!(
+        "{WITHDRAW_PENDING}
+            AND run_id IN (SELECT id FROM run WHERE account_id = $1 AND automation_id = $2)"
+    ))
+    .bind(account_id)
+    .bind(automation_id)
+    .bind(reason)
+    .execute(conn)
+    .await?;
+    Ok(result.rows_affected())
+}
+
+/// Marks pending outbound messages of Account `$1` failed with reason `$3`;
+/// callers add the scope.
+const WITHDRAW_PENDING: &str = "UPDATE outbound_message SET status = 'failed', error_reason = $3
+          WHERE account_id = $1 AND status = 'pending'";
 
 /// Stops a run that was just computed but whose effects are not applied
 /// (a loop guard): it is recorded as cancelled with `reason`, whatever status

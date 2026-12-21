@@ -1,6 +1,7 @@
 //! The automation lifecycle: edit an active automation (draft), publish,
 //! deactivate, reactivate and delete.
 
+use chrono::Duration;
 use dmchat_channel_instagram::graph::{GraphMethod, GraphRequest};
 use dmchat_db::run::{self, NewRun};
 use dmchat_jobs::kind;
@@ -53,15 +54,18 @@ async fn save(app: &TestApp, owner: &Owner, id: &str, answers: &Value) -> Value 
     saved.json()
 }
 
+async fn try_publish(app: &TestApp, owner: &Owner, id: &str, revision: &Value) -> TestResponse {
+    app.send_json(
+        "POST",
+        &owner.uri(&format!("/automations/{id}/activate")),
+        &owner.cookie,
+        &json!({ "revision": revision }),
+    )
+    .await
+}
+
 async fn publish(app: &TestApp, owner: &Owner, id: &str, revision: &Value) -> Value {
-    let published = app
-        .send_json(
-            "POST",
-            &owner.uri(&format!("/automations/{id}/activate")),
-            &owner.cookie,
-            &json!({ "revision": revision }),
-        )
-        .await;
+    let published = try_publish(app, owner, id, revision).await;
     assert_eq!(published.status, 200, "{}", published.text());
     published.json()
 }
@@ -508,4 +512,201 @@ async fn account_a_cannot_deactivate_reactivate_or_delete_account_bs_automation(
     assert_eq!(still["status"], "active");
     comment(&app, OTHER_IG, Comment::new("18000000000000001", "link")).await;
     assert_eq!(sends(&app, OTHER_IG).len(), 1);
+}
+
+#[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
+async fn a_publish_prepared_before_a_deactivation_cannot_reactivate(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let owner = owner(&app, "portfolio", IG).await;
+    let id = live_automation(&app, &owner, "link", "https://example.com/old").await;
+
+    // Tab A saves for a publish; tab B deactivates; A's publish arrives late.
+    let saved = save(
+        &app,
+        &owner,
+        &id,
+        &answers("link", "https://example.com/new"),
+    )
+    .await;
+    assert_eq!(lifecycle(&app, &owner, &id, "deactivate").await.status, 200);
+    assert_eq!(
+        try_publish(&app, &owner, &id, &saved["revision"])
+            .await
+            .status,
+        409
+    );
+
+    // Tab A's save itself arrives after the deactivation.
+    let late = save(
+        &app,
+        &owner,
+        &id,
+        &answers("link", "https://example.com/new"),
+    )
+    .await;
+    assert_eq!(late["status"], "inactive");
+    assert_eq!(
+        try_publish(&app, &owner, &id, &late["revision"])
+            .await
+            .status,
+        409
+    );
+
+    assert_eq!(detail(&app, &owner, &id).await.json()["status"], "inactive");
+    comment(&app, IG, Comment::new("18000000000000001", "link")).await;
+    assert!(sends(&app, IG).is_empty());
+
+    // A revision saved before a reactivation is stale too.
+    assert_eq!(lifecycle(&app, &owner, &id, "reactivate").await.status, 200);
+    assert_eq!(
+        try_publish(&app, &owner, &id, &late["revision"])
+            .await
+            .status,
+        409
+    );
+    let current = detail(&app, &owner, &id).await.json();
+    let published = publish(&app, &owner, &id, &current["revision"]).await;
+    assert_eq!(published["live_version"], 2);
+}
+
+#[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
+async fn the_list_shows_the_published_post_scope_not_the_drafts(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let owner = owner(&app, "portfolio", IG).await;
+    let id = live_automation(&app, &owner, "link", "https://example.com/guide").await;
+    let created = detail(&app, &owner, &id).await.json();
+    assert_eq!(created["live_post_scope"], "any");
+    assert_eq!(created["live_media_id"], Value::Null);
+
+    let mut specific = answers("link", "https://example.com/guide");
+    specific["post_scope"] = json!("specific");
+    specific["media_id"] = json!("8000000000000001");
+    let saved = save(&app, &owner, &id, &specific).await;
+    // Saved, not published: what matches is still any post.
+    assert_eq!(saved["answers"]["post_scope"], "specific");
+    assert_eq!(saved["live_post_scope"], "any");
+    publish(&app, &owner, &id, &saved["revision"]).await;
+    let listed = app
+        .with_cookie("GET", &owner.uri("/automations"), &owner.cookie)
+        .await
+        .json();
+    assert_eq!(listed[0]["live_post_scope"], "specific");
+    assert_eq!(listed[0]["live_media_id"], "8000000000000001");
+}
+
+async fn is_ours(app: &TestApp, account: Uuid, mid: &str) -> bool {
+    let mut tx = dmchat_db::account::begin(&app.pool, account).await.unwrap();
+    let ours = dmchat_db::run::is_our_send(&mut tx, account, mid)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    ours
+}
+
+#[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
+async fn sent_message_ids_outlive_a_deleted_automation_for_30_days(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let owner = owner(&app, "portfolio", IG).await;
+    let other = owner_of(&app, "other", OTHER_IG).await;
+    let id = live_automation(&app, &owner, "link", "https://example.com/guide").await;
+    app.graph.respond(
+        GraphMethod::Post,
+        &format!("/{IG}/messages"),
+        json!({"recipient_id": "100000000000001", "message_id": "synthetic-mid-1"}),
+    );
+    comment(&app, IG, Comment::new("18000000000000001", "link")).await;
+    assert_eq!(sends(&app, IG).len(), 1);
+
+    assert_eq!(lifecycle(&app, &owner, &id, "delete").await.status, 204);
+    assert!(is_ours(&app, owner.account, "synthetic-mid-1").await);
+    assert!(!is_ours(&app, owner.account, "synthetic-mid-2").await);
+    // Another Account never sees it.
+    assert!(!is_ours(&app, other, "synthetic-mid-1").await);
+
+    // Purged with the raw events after 30 days.
+    app.advance(Duration::days(30) + Duration::hours(1));
+    let handled = app.drain_jobs().await;
+    assert!(handled.iter().any(|h| h.job.kind == kind::PURGE));
+    assert!(!is_ours(&app, owner.account, "synthetic-mid-1").await);
+}
+
+async fn owner_of(app: &TestApp, business: &str, ig: &str) -> Uuid {
+    app.sign_in_account(business, ig).await.1
+}
+
+#[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
+async fn a_comment_routed_to_an_automation_being_deleted_goes_to_the_remaining_triggers(
+    pool: PgPool,
+) {
+    let app = TestApp::new(pool).await;
+    let owner = owner(&app, "portfolio", IG).await;
+    let any_post = live_automation(&app, &owner, "link", "https://example.com/any").await;
+    // The newer, more specific automation, which routing prefers.
+    app.advance(Duration::minutes(1));
+    let specific = {
+        let created = app
+            .send_json(
+                "POST",
+                &owner.uri("/automations"),
+                &owner.cookie,
+                &json!({"template_id": "comment-to-dm-link", "language": "en"}),
+            )
+            .await
+            .json();
+        let id = created["id"].as_str().unwrap().to_owned();
+        let mut on_post = answers("link", "https://example.com/specific");
+        on_post["post_scope"] = json!("specific");
+        on_post["media_id"] = json!("8000000000000001");
+        let saved = save(&app, &owner, &id, &on_post).await;
+        publish(&app, &owner, &id, &saved["revision"]).await;
+        id
+    };
+
+    app.drain_jobs().await;
+    // The deletion is under way (uncommitted) when the comment is routed.
+    let mut deleting = dmchat_db::account::begin(&app.pool, owner.account)
+        .await
+        .unwrap();
+    let specific_id = Uuid::parse_str(&specific).unwrap();
+    dmchat_db::automation::find_for_update(&mut deleting, owner.account, specific_id)
+        .await
+        .unwrap()
+        .unwrap();
+    dmchat_db::automation::delete(&mut deleting, owner.account, specific_id, app.clock_now())
+        .await
+        .unwrap();
+
+    let comment = Comment::new("18000000000000001", "link").on("8000000000000001");
+    assert_eq!(app.post_webhook(&comment.delivery(IG)).await.status, 200);
+    let ctx = app.worker_context();
+    let ingested = dmchat_worker::run_once(&ctx).await.unwrap().unwrap();
+    assert_eq!(ingested.job.kind, kind::PROCESS_RAW_EVENT);
+    let routing = tokio::spawn(async move { dmchat_worker::run_once(&ctx).await });
+    // Routing has read both triggers, picked the specific one and waits for
+    // the deletion to finish.
+    loop {
+        let waiting: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock'",
+        )
+        .fetch_one(&app.pool)
+        .await
+        .unwrap();
+        if routing.is_finished() {
+            panic!("routing did not wait for the deletion");
+        }
+        if waiting > 0 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    deleting.commit().await.unwrap();
+    let routed = routing.await.unwrap().unwrap().unwrap();
+    assert_eq!(routed.job.kind, kind::PROCESS_COMMENT);
+    assert!(routed.result.is_ok(), "{routed:?}");
+    app.drain_jobs().await;
+
+    let sent = sends(&app, IG);
+    assert_eq!(sent.len(), 1);
+    assert!(sent_text(&sent[0]).contains("https://example.com/any"));
+    assert_eq!(runs(&app, &owner, &any_post).await.len(), 1);
 }
