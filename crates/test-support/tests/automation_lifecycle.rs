@@ -111,6 +111,14 @@ async fn detail(app: &TestApp, owner: &Owner, id: &str) -> TestResponse {
 /// Delivers a comment and runs the worker to completion.
 async fn comment(app: &TestApp, ig: &str, comment: Comment) {
     assert_eq!(app.post_webhook(&comment.delivery(ig)).await.status, 200);
+    settle(app).await;
+}
+
+/// Runs the worker to completion, letting paced sends (one per send
+/// interval per Instagram account) go out.
+async fn settle(app: &TestApp) {
+    app.drain_jobs().await;
+    app.advance(dmchat_worker::config::DEFAULT_SEND_INTERVAL);
     app.drain_jobs().await;
 }
 
@@ -253,7 +261,7 @@ async fn a_run_started_before_a_publish_completes_on_its_original_version(pool: 
     )
     .await;
     publish(&app, &owner, &id, &draft["revision"]).await;
-    app.drain_jobs().await;
+    settle(&app).await;
 
     let sent = sends(&app, IG);
     assert_eq!(sent.len(), 1);
@@ -284,7 +292,7 @@ async fn a_deactivated_automation_ignores_matching_comments_until_reactivated(po
     assert_eq!(inactive.status, 200, "{}", inactive.text());
     assert_eq!(inactive.json()["status"], "inactive");
     assert_eq!(inactive.json()["live_version"], 1);
-    app.drain_jobs().await;
+    settle(&app).await;
     assert_eq!(
         sends(&app, IG).len(),
         1,
@@ -375,7 +383,7 @@ async fn a_deleted_automation_disappears_and_sends_nothing_more(pool: PgPool) {
 
     let deleted = lifecycle(&app, &owner, &id, "delete").await;
     assert_eq!(deleted.status, 204, "{}", deleted.text());
-    app.drain_jobs().await;
+    settle(&app).await;
     assert_eq!(sends(&app, IG).len(), 1, "nothing is sent after deleting");
     assert_eq!(detail(&app, &owner, &id).await.status, 404);
     let listed = app
@@ -632,7 +640,7 @@ async fn sent_message_ids_outlive_a_deleted_automation_for_30_days(pool: PgPool)
         "Here is the guide",
     );
     assert_eq!(app.post_webhook(&echo).await.status, 200);
-    app.drain_jobs().await;
+    settle(&app).await;
     let mut tx = dmchat_db::account::begin(&app.pool, owner.account)
         .await
         .unwrap();
@@ -683,7 +691,7 @@ async fn a_comment_routed_to_an_automation_being_deleted_goes_to_the_remaining_t
         id
     };
 
-    app.drain_jobs().await;
+    settle(&app).await;
     // The deletion is under way (uncommitted) when the comment is routed.
     let mut deleting = dmchat_db::account::begin(&app.pool, owner.account)
         .await
@@ -724,10 +732,35 @@ async fn a_comment_routed_to_an_automation_being_deleted_goes_to_the_remaining_t
     let routed = routing.await.unwrap().unwrap().unwrap();
     assert_eq!(routed.job.kind, kind::PROCESS_COMMENT);
     assert!(routed.result.is_ok(), "{routed:?}");
-    app.drain_jobs().await;
+    settle(&app).await;
 
     let sent = sends(&app, IG);
     assert_eq!(sent.len(), 1);
     assert!(sent_text(&sent[0]).contains("https://example.com/any"));
     assert_eq!(runs(&app, &owner, &any_post).await.len(), 1);
+}
+
+#[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
+async fn deactivating_withdraws_a_reserved_send(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let owner = owner(&app, "portfolio", IG).await;
+    let id = live_automation(&app, &owner, "link", "https://example.com/guide").await;
+    comment_with_sends_queued(&app, IG, Comment::new("18000000000000001", "link")).await;
+    // The private reply is reserved for sending (its request not started).
+    let mut tx = dmchat_db::account::begin(&app.pool, owner.account)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE outbound_message SET status = 'sending'")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+
+    assert_eq!(lifecycle(&app, &owner, &id, "deactivate").await.status, 200);
+    assert_eq!(
+        outbox(&app, &owner).await,
+        [("failed".into(), Some("automation_deactivated".into()))]
+    );
+    settle(&app).await;
+    assert!(sends(&app, IG).is_empty());
 }

@@ -384,10 +384,17 @@ pub async fn withdraw_pending_of_automation(
     Ok(result.rows_affected())
 }
 
-/// Marks pending outbound messages of Account `$1` failed with reason `$3`;
-/// callers add the scope.
+/// Marks not-yet-final outbound messages of Account `$1` failed with reason
+/// `$3`; callers add the scope.
+///
+/// `sending` is included: a reserved message whose request has not started
+/// is withdrawn before it goes out, and one whose request is in flight holds
+/// its row lock, so this waits for the send to settle and then re-checks
+/// the row. A sent or failed message is left as it is, and a send that
+/// settled back to `pending` (throttled, or the grant awaits a sign-in) is
+/// withdrawn instead of being retried later.
 const WITHDRAW_PENDING: &str = "UPDATE outbound_message SET status = 'failed', error_reason = $3
-          WHERE account_id = $1 AND status = 'pending'";
+          WHERE account_id = $1 AND status IN ('pending', 'sending')";
 
 /// Stops a run that was just computed but whose effects are not applied
 /// (a loop guard): it is recorded as cancelled with `reason`, whatever status
