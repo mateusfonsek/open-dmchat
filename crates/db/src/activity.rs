@@ -21,6 +21,8 @@ const USERNAME: &str = "(SELECT ci.username FROM contact_identity ci
 pub struct RunSummary {
     pub id: Uuid,
     pub status: String,
+    /// Set when a comment started the run; a tap started it otherwise.
+    pub origin_comment_id: Option<String>,
     pub cancel_reason: Option<String>,
     pub error: Option<String>,
     pub username: Option<String>,
@@ -50,7 +52,7 @@ pub async fn runs(
     limit: i64,
 ) -> sqlx::Result<Vec<RunSummary>> {
     sqlx::query_as(&format!(
-        "SELECT r.id, r.status, r.cancel_reason, r.error, {USERNAME},
+        "SELECT r.id, r.status, r.origin_comment_id, r.cancel_reason, r.error, {USERNAME},
                 (SELECT count(*) FROM outbound_message m
                   WHERE m.account_id = r.account_id AND m.run_id = r.id
                     AND m.status = 'failed'
@@ -80,6 +82,8 @@ pub async fn runs(
 pub struct RunDetail {
     pub id: Uuid,
     pub status: String,
+    /// Set when a comment started the run; a tap started it otherwise.
+    pub origin_comment_id: Option<String>,
     pub cancel_reason: Option<String>,
     pub error: Option<String>,
     pub username: Option<String>,
@@ -99,7 +103,7 @@ pub async fn run(
     run_id: Uuid,
 ) -> sqlx::Result<Option<RunDetail>> {
     sqlx::query_as(&format!(
-        "SELECT r.id, r.status, r.cancel_reason, r.error, {USERNAME},
+        "SELECT r.id, r.status, r.origin_comment_id, r.cancel_reason, r.error, {USERNAME},
                 v.number AS flow_version,
                 (SELECT c.text FROM comment_event c
                   WHERE c.account_id = r.account_id AND c.comment_id = r.origin_comment_id

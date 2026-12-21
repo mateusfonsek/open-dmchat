@@ -15,6 +15,7 @@ const json = (data: unknown, status = 200) =>
 const summary = (id: string, extra: object) => ({
 	id,
 	outcome: "completed",
+	started_by: "comment",
 	cancel_reason: null,
 	error: null,
 	username: `contact_${id}`,
@@ -90,7 +91,13 @@ function server() {
 			if (url.endsWith("/runs/r1")) return json(detail);
 			if (url.includes("cursor=")) {
 				return json({
-					runs: [summary("r4", { outcome: "failed", error: "engine broke" })],
+					runs: [
+						summary("r4", {
+							outcome: "failed",
+							error: "engine broke",
+							started_by: "tap",
+						}),
+					],
 					next_cursor: null,
 				});
 			}
@@ -140,6 +147,7 @@ it("lists runs with contact, outcome and readable reasons, newest page first", a
 	expect(screen.getByText("Unknown contact")).toBeTruthy();
 	fireEvent.click(screen.getByText("Load more"));
 	expect(await screen.findByText("engine broke")).toBeTruthy();
+	expect(screen.getAllByText("A button tap")).toHaveLength(1);
 	expect(urls[1]).toBe("/api/accounts/acc/automations/aut/runs?cursor=123.abc");
 	expect(screen.getByText("@contact_r1")).toBeTruthy();
 	expect(screen.queryByText("Load more")).toBeNull();
@@ -150,6 +158,7 @@ it("opens a run with its steps, messages and send errors", async () => {
 	show();
 	fireEvent.click(await screen.findByText("@contact_r1"));
 	expect(await screen.findByText("“link please”")).toBeTruthy();
+	expect(screen.getByText("A comment")).toBeTruthy();
 	const steps = screen.getAllByRole("listitem").map((li) => li.textContent);
 	expect(steps[0]).toContain("Like the comment");
 	expect(steps[1]).toContain("Send a message");

@@ -59,11 +59,31 @@ fn outcome(status: &str) -> RunOutcome {
     }
 }
 
+/// What started a run.
+#[derive(Serialize, TS)]
+#[ts(export, export_to = "../../../web/src/generated/")]
+#[serde(rename_all = "snake_case")]
+enum StartedBy {
+    /// A comment matched a trigger.
+    Comment,
+    /// The contact tapped a button of an earlier message (ADR-0002).
+    Tap,
+}
+
+fn started_by(origin_comment_id: &Option<String>) -> StartedBy {
+    if origin_comment_id.is_some() {
+        StartedBy::Comment
+    } else {
+        StartedBy::Tap
+    }
+}
+
 #[derive(Serialize, TS)]
 #[ts(export, export_to = "../../../web/src/generated/")]
 struct RunSummary {
     id: Uuid,
     outcome: RunOutcome,
+    started_by: StartedBy,
     /// Why the run was cancelled (e.g. `superseded`, `human_reply`).
     cancel_reason: Option<String>,
     /// Why the run failed.
@@ -149,6 +169,7 @@ async fn list(
             .map(|r| RunSummary {
                 id: r.id,
                 outcome: outcome(&r.status),
+                started_by: started_by(&r.origin_comment_id),
                 cancel_reason: r.cancel_reason,
                 error: r.error,
                 username: r.username,
@@ -211,6 +232,7 @@ struct SentMessage {
 struct RunDetail {
     id: Uuid,
     outcome: RunOutcome,
+    started_by: StartedBy,
     cancel_reason: Option<String>,
     error: Option<String>,
     username: Option<String>,
@@ -248,6 +270,7 @@ async fn detail(
     Ok(Json(RunDetail {
         id: run.id,
         outcome: outcome(&run.status),
+        started_by: started_by(&run.origin_comment_id),
         cancel_reason: run.cancel_reason,
         error: run.error,
         username: run.username,

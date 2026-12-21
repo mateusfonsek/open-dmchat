@@ -127,6 +127,9 @@ export function Activity({
 										<span className={`badge ${run.outcome}`}>
 											{a.outcomes[run.outcome]}
 										</span>
+										{run.started_by === "tap" && (
+											<span className="origin">{a.origins.tap}</span>
+										)}
 										{run.failed_messages > 0 && (
 											<span className="badge failed">
 												{fill(a.failedMessages, {
@@ -209,6 +212,8 @@ function Run({
 							</time>{" "}
 							· {fill(a.version, { number: run.flow_version })}
 						</dd>
+						<dt>{a.startedBy}</dt>
+						<dd>{a.origins[run.started_by]}</dd>
 						{run.comment_text !== null && (
 							<>
 								<dt>{a.comment}</dt>

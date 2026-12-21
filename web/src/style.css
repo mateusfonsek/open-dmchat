@@ -645,6 +645,7 @@ button.danger:hover {
 	text-align: left;
 }
 .runs time,
+.runs .origin,
 .steps time,
 .reason {
 	color: #636176;

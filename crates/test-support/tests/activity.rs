@@ -5,7 +5,7 @@ use chrono::Duration;
 use dmchat_channel_instagram::graph::{GraphError, GraphMethod};
 use dmchat_test_support::{
     TestApp,
-    fixtures::{Comment, MEDIA_ID},
+    fixtures::{self, Comment, MEDIA_ID},
     graph_error,
 };
 use serde_json::{Value, json};
@@ -55,6 +55,8 @@ async fn live_automation(app: &TestApp, owner: &Owner, toggles: Value) -> String
                     "media_id": MEDIA_ID,
                     "keywords": ["link"],
                     "public_reply_variants": ["Check your DMs"],
+                    "welcome_text": "Welcome!",
+                    "welcome_button_title": "Send me the link",
                     "link_text": "Here is the guide 👇",
                     "link_buttons": [
                         {"title": "Read the guide", "url": "https://example.com/guide"}
@@ -430,4 +432,48 @@ async fn ambiguous_deliveries_show_as_unknown_not_as_not_sent(pool: PgPool) {
         assert_eq!(detail["messages"][0]["status"], "unknown");
         assert_eq!(detail["messages"][0]["error_reason"], reason);
     }
+}
+
+#[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
+async fn a_run_started_by_a_welcome_tap_shows_how_it_started(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let owner = owner(&app, "portfolio", IG).await;
+    let automation = live_automation(&app, &owner, json!({"welcome_message": true})).await;
+    comment(&app, IG, Comment::new("c1", "link")).await;
+    deliver(&app).await;
+    let welcome = app
+        .graph
+        .calls_to(GraphMethod::Post, &format!("/{IG}/messages"))
+        .pop()
+        .unwrap();
+    let token = welcome.body.unwrap()["message"]["attachment"]["payload"]["buttons"][0]["payload"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    app.advance(Duration::seconds(5));
+    let tap = json!({
+        "sender": {"id": fixtures::CONTACT_ID},
+        "recipient": {"id": IG},
+        "postback": {"mid": "tap-1", "title": "Send me the link", "payload": token}
+    });
+    let delivery = fixtures::delivery(vec![json!({"id": IG, "messaging": [tap]})]);
+    assert_eq!(app.post_webhook(&delivery).await.status, 200);
+    app.drain_jobs().await;
+    deliver(&app).await;
+
+    let list = runs(&app, &owner, &automation).await;
+    let started: Vec<_> = list.iter().map(|r| r["started_by"].clone()).collect();
+    assert_eq!(started, [json!("tap"), json!("comment")]);
+
+    let tapped = run(&app, &owner, &automation, &list[0]).await;
+    assert_eq!(tapped["started_by"], "tap");
+    assert_eq!(tapped["comment_text"], Value::Null);
+    assert_eq!(tapped["messages"][0]["kind"], "message");
+    assert_eq!(tapped["messages"][0]["status"], "sent");
+    assert_eq!(tapped["messages"][0]["text"], "Here is the guide 👇");
+
+    let commented = run(&app, &owner, &automation, &list[1]).await;
+    assert_eq!(commented["started_by"], "comment");
+    assert_eq!(commented["messages"][0]["kind"], "private_reply");
+    assert_eq!(commented["messages"][0]["status"], "sent");
 }
