@@ -599,6 +599,10 @@ button.danger:hover {
 }
 
 /* Activity */
+.activity-link {
+	color: var(--purple);
+	white-space: nowrap;
+}
 .automations li {
 	display: flex;
 	align-items: flex-start;
@@ -611,10 +615,6 @@ button.danger:hover {
 .automations li > .row {
 	flex: 1;
 	min-width: 0;
-}
-.activity-link {
-	color: var(--purple);
-	white-space: nowrap;
 }
 .activity {
 	display: grid;
