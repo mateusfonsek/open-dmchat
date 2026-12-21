@@ -77,7 +77,8 @@ async fn store(state: &AppState, payload: &Value) -> sqlx::Result<i64> {
             kind::PROCESS_RAW_EVENT,
             json!({ "raw_event_id": raw_event_id }),
             now,
-        ),
+        )
+        .partition(kind::INBOUND_PARTITION),
         now,
     )
     .await?;

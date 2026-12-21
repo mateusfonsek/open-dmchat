@@ -8,8 +8,8 @@ import {
 	LogOut,
 	MessageCircleMore,
 	Send,
-	Workflow,
 } from "lucide-react";
+import { Automations } from "./Automations";
 import type { Account } from "./generated/Account";
 import { initialLanguage, messages, type Language } from "./i18n";
 
@@ -205,11 +205,7 @@ export function App() {
 								{enter}
 							</div>
 						)}
-						<h1>{t.automations}</h1>
-						<div className="empty">
-							<Workflow size={36} />
-							{t.none}
-						</div>
+						<Automations accountId={active.id} t={t} language={language} />
 					</section>
 				)}
 			</main>

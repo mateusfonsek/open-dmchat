@@ -1,0 +1,160 @@
+import type { FieldError } from "./generated/FieldError";
+
+/** Instagram limits, mirrored from the `content` crate. */
+export const LIMITS = {
+	textBytes: 1000,
+	buttonTextChars: 640,
+	buttons: 3,
+	buttonTitleChars: 20,
+} as const;
+
+export type LinkButton = { title: string; url: string };
+
+/** The answers of the comment-to-dm-link form this screen edits. */
+export type LinkAnswers = {
+	post_scope: "specific" | "any";
+	media_id: string | null;
+	keywords: string[];
+	link_text: string;
+	link_buttons: LinkButton[];
+	[other: string]: unknown;
+};
+
+export function chars(text: string): number {
+	return [...text].length;
+}
+
+export function bytes(text: string): number {
+	return new TextEncoder().encode(text).length;
+}
+
+/** Keywords typed as one comma-separated line. */
+export function parseKeywords(input: string): string[] {
+	return input
+		.split(",")
+		.map((k) => k.trim())
+		.filter((k) => k.length > 0);
+}
+
+export function isHttpsUrl(value: string): boolean {
+	if (value.trim() !== value) return false;
+	try {
+		const url = new URL(value);
+		return url.protocol === "https:" && url.hostname.length > 0;
+	} catch {
+		return false;
+	}
+}
+
+/** How long the link text may be, and in which unit, given its buttons. */
+export function textLimit(answers: LinkAnswers): {
+	used: number;
+	limit: number;
+	unit: "bytes" | "chars";
+} {
+	return answers.link_buttons.length > 0
+		? {
+				used: chars(answers.link_text),
+				limit: LIMITS.buttonTextChars,
+				unit: "chars",
+			}
+		: {
+				used: bytes(answers.link_text),
+				limit: LIMITS.textBytes,
+				unit: "bytes",
+			};
+}
+
+function error(
+	field: string,
+	code: FieldError["code"],
+	extra: Partial<FieldError> = {},
+): FieldError {
+	return {
+		field,
+		code,
+		index: null,
+		part: null,
+		limit: null,
+		unit: null,
+		...extra,
+	};
+}
+
+/**
+ * Checks the form against Instagram's limits before it is sent. The server
+ * applies the same rules and answers with errors of the same shape.
+ */
+export function validate(answers: LinkAnswers): FieldError[] {
+	const errors: FieldError[] = [];
+	if (answers.post_scope === "specific" && !answers.media_id)
+		errors.push(error("media_id", "required"));
+	if (!answers.keywords.some((k) => /[\p{L}\p{N}\p{So}]/u.test(k)))
+		errors.push(error("keywords", "required"));
+	const text = textLimit(answers);
+	if (answers.link_text.trim() === "")
+		errors.push(error("link_text", "required"));
+	else if (text.used > text.limit)
+		errors.push(
+			error("link_text", "too_long", { limit: text.limit, unit: text.unit }),
+		);
+	if (answers.link_buttons.length < 1)
+		errors.push(error("link_buttons", "too_few", { limit: 1 }));
+	if (answers.link_buttons.length > LIMITS.buttons)
+		errors.push(error("link_buttons", "too_many", { limit: LIMITS.buttons }));
+	answers.link_buttons.forEach((button, index) => {
+		if (button.title.trim() === "")
+			errors.push(error("link_buttons", "required", { index, part: "title" }));
+		else if (chars(button.title) > LIMITS.buttonTitleChars)
+			errors.push(
+				error("link_buttons", "too_long", {
+					index,
+					part: "title",
+					limit: LIMITS.buttonTitleChars,
+					unit: "chars",
+				}),
+			);
+		if (button.url.trim() === "")
+			errors.push(error("link_buttons", "required", { index, part: "url" }));
+		else if (!isHttpsUrl(button.url))
+			errors.push(error("link_buttons", "invalid_url", { index, part: "url" }));
+	});
+	return errors;
+}
+
+/** Errors about one field (and optionally one item and part of it). */
+export function errorsFor(
+	errors: FieldError[],
+	field: string,
+	index: number | null = null,
+	part: FieldError["part"] = null,
+): FieldError[] {
+	return errors.filter(
+		(e) => e.field === field && e.index === index && e.part === part,
+	);
+}
+
+type ErrorTexts = Record<
+	| "required"
+	| "invalid"
+	| "too_long_chars"
+	| "too_long_bytes"
+	| "too_few"
+	| "too_many"
+	| "invalid_url"
+	| "requires",
+	string
+>;
+
+/** A readable message for an error, in the given texts' language. */
+export function describe(e: FieldError, texts: ErrorTexts): string {
+	const key: keyof ErrorTexts =
+		e.code === "too_long"
+			? e.unit === "bytes"
+				? "too_long_bytes"
+				: "too_long_chars"
+			: e.code === "unknown_toggle"
+				? "invalid"
+				: e.code;
+	return texts[key].replace("{limit}", String(e.limit ?? ""));
+}

@@ -1,0 +1,978 @@
+//! Comment → private reply with the link: the comment-to-dm-link Quick
+//! Automation with only the link message, from the form to Meta.
+
+use chrono::Duration;
+use dmchat_channel_instagram::graph::{GraphMethod, GraphRequest};
+use dmchat_test_support::{
+    TestApp,
+    fixtures::{self, Comment},
+    graph_error,
+};
+use serde_json::{Value, json};
+use sqlx::PgPool;
+use uuid::Uuid;
+
+const IG: &str = "17840000000000001";
+const OTHER_IG: &str = "17840000000000002";
+const POST: &str = "8000000000000001";
+const OTHER_POST: &str = "8000000000000002";
+
+struct Owner {
+    cookie: String,
+    account: Uuid,
+}
+
+impl Owner {
+    fn uri(&self, path: &str) -> String {
+        format!("/api/accounts/{}{path}", self.account)
+    }
+}
+
+async fn owner(app: &TestApp, business: &str, ig: &str) -> Owner {
+    let (cookie, account) = app.sign_in_account(business, ig).await;
+    Owner { cookie, account }
+}
+
+fn link_answers(scope: Value) -> Value {
+    let mut answers = json!({
+        "post_scope": "specific",
+        "media_id": POST,
+        "keywords": ["link"],
+        "exclude_keywords": [],
+        "include_replies": false,
+        "link_text": "Here is the guide 👇",
+        "link_buttons": [
+            {"title": "Read the guide", "url": "https://example.com/guide"},
+            {"title": "Shop", "url": "https://example.com/shop"}
+        ]
+    });
+    for (key, value) in scope.as_object().unwrap() {
+        answers[key] = value.clone();
+    }
+    answers
+}
+
+async fn create(app: &TestApp, owner: &Owner) -> Value {
+    let created = app
+        .send_json(
+            "POST",
+            &owner.uri("/automations"),
+            &owner.cookie,
+            &json!({"template_id": "comment-to-dm-link", "language": "en"}),
+        )
+        .await;
+    assert_eq!(created.status, 201, "{}", created.text());
+    created.json()
+}
+
+async fn save(
+    app: &TestApp,
+    owner: &Owner,
+    id: &str,
+    answers: &Value,
+) -> dmchat_test_support::TestResponse {
+    app.send_json(
+        "PUT",
+        &owner.uri(&format!("/automations/{id}")),
+        &owner.cookie,
+        &json!({"toggles": {}, "answers": answers}),
+    )
+    .await
+}
+
+async fn activate(
+    app: &TestApp,
+    owner: &Owner,
+    id: &str,
+    revision: i64,
+) -> dmchat_test_support::TestResponse {
+    app.send_json(
+        "POST",
+        &owner.uri(&format!("/automations/{id}/activate")),
+        &owner.cookie,
+        &json!({ "revision": revision }),
+    )
+    .await
+}
+
+/// Creates, saves and activates a link automation; returns its id.
+async fn live_automation(app: &TestApp, owner: &Owner, scope: Value) -> String {
+    let id = create(app, owner).await["id"].as_str().unwrap().to_owned();
+    let saved = save(app, owner, &id, &link_answers(scope)).await;
+    assert_eq!(saved.status, 200, "{}", saved.text());
+    let revision = saved.json()["revision"].as_i64().unwrap();
+    let active = activate(app, owner, &id, revision).await;
+    assert_eq!(active.status, 200, "{}", active.text());
+    assert_eq!(active.json()["status"], "active");
+    id
+}
+
+async fn comment(app: &TestApp, ig: &str, comment: Comment) {
+    assert_eq!(app.post_webhook(&comment.delivery(ig)).await.status, 200);
+    app.drain_jobs().await;
+}
+
+fn sends(app: &TestApp, ig: &str) -> Vec<GraphRequest> {
+    app.graph
+        .calls_to(GraphMethod::Post, &format!("/{ig}/messages"))
+}
+
+#[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
+async fn a_matching_root_comment_gets_one_private_reply_with_the_link(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let owner = owner(&app, "portfolio", IG).await;
+    live_automation(&app, &owner, json!({})).await;
+    app.graph.respond(
+        GraphMethod::Post,
+        &format!("/{IG}/messages"),
+        json!({"recipient_id": fixtures::CONTACT_ID, "message_id": "mid.1"}),
+    );
+
+    comment(
+        &app,
+        IG,
+        Comment::new("18000000000000001", "Send me the LÍNK please!"),
+    )
+    .await;
+
+    let sent = sends(&app, IG);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].access_token, "synthetic-grant");
+    assert_eq!(
+        sent[0].body,
+        Some(json!({
+            "recipient": {"comment_id": "18000000000000001"},
+            "message": {"attachment": {"type": "template", "payload": {
+                "template_type": "button",
+                "text": "Here is the guide 👇",
+                "buttons": [
+                    {"type": "web_url", "url": "https://example.com/guide", "title": "Read the guide"},
+                    {"type": "web_url", "url": "https://example.com/shop", "title": "Shop"}
+                ]
+            }}}
+        }))
+    );
+    // Nothing else is sent later.
+    app.advance(Duration::hours(1));
+    app.drain_jobs().await;
+    assert_eq!(sends(&app, IG).len(), 1);
+    // The run and its message are recorded (Activity reads these).
+    let mut tx = dmchat_db::account::begin(&app.pool, owner.account)
+        .await
+        .unwrap();
+    let (status, steps): (String, i64) = sqlx::query_as(
+        "SELECT r.status, (SELECT count(*) FROM step_execution s WHERE s.run_id = r.id) FROM run r",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    assert_eq!((status.as_str(), steps), ("completed", 1));
+    let (kind, delivered, message_id): (String, String, Option<String>) =
+        sqlx::query_as("SELECT kind, status, platform_message_id FROM outbound_message")
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+    assert_eq!(
+        (kind.as_str(), delivered.as_str(), message_id.as_deref()),
+        ("private_reply", "sent", Some("mid.1"))
+    );
+}
+
+#[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
+async fn non_matching_comments_other_posts_replies_and_own_comments_start_nothing(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let owner = owner(&app, "portfolio", IG).await;
+    live_automation(&app, &owner, json!({})).await;
+
+    for c in [
+        Comment::new("18000000000000001", "I use linkedin"),
+        Comment::new("18000000000000002", "nice post"),
+        Comment::new("18000000000000003", "link").on(OTHER_POST),
+        Comment::new("18000000000000004", "link").by(IG),
+        Comment::new("18000000000000005", "link").reply_to("18000000000000009"),
+    ] {
+        comment(&app, IG, c).await;
+    }
+
+    assert!(sends(&app, IG).is_empty(), "{:?}", app.graph.calls());
+    // The account's own comment did not even create a contact.
+    let mut tx = dmchat_db::account::begin(&app.pool, owner.account)
+        .await
+        .unwrap();
+    let identities: Vec<String> = sqlx::query_scalar("SELECT external_id FROM contact_identity")
+        .fetch_all(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(identities, [fixtures::CONTACT_ID]);
+}
+
+#[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
+async fn any_post_scope_matches_comments_on_every_post(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let owner = owner(&app, "portfolio", IG).await;
+    live_automation(&app, &owner, json!({"post_scope": "any", "media_id": null})).await;
+
+    comment(&app, IG, Comment::new("18000000000000001", "link").on(POST)).await;
+    comment(
+        &app,
+        IG,
+        Comment::new("18000000000000002", "LINK!")
+            .on(OTHER_POST)
+            .by("9000000000000002"),
+    )
+    .await;
+
+    let recipients: Vec<Value> = sends(&app, IG)
+        .into_iter()
+        .map(|r| r.body.unwrap()["recipient"].clone())
+        .collect();
+    assert_eq!(
+        recipients,
+        [
+            json!({"comment_id": "18000000000000001"}),
+            json!({"comment_id": "18000000000000002"})
+        ]
+    );
+}
+
+#[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
+async fn a_duplicated_webhook_delivery_does_not_send_twice(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let owner = owner(&app, "portfolio", IG).await;
+    live_automation(&app, &owner, json!({})).await;
+    let c = Comment::new("18000000000000001", "link");
+
+    // Twice before processing, once in a batch with itself, once after.
+    app.post_webhook(&c.delivery(IG)).await;
+    app.post_webhook(&c.delivery(IG)).await;
+    app.post_webhook(&fixtures::delivery(vec![c.entry(IG), c.entry(IG)]))
+        .await;
+    app.drain_jobs().await;
+    comment(&app, IG, c).await;
+
+    assert_eq!(sends(&app, IG).len(), 1);
+    let mut tx = dmchat_db::account::begin(&app.pool, owner.account)
+        .await
+        .unwrap();
+    let runs: i64 = sqlx::query_scalar("SELECT count(*) FROM run")
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(runs, 1);
+}
+
+#[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
+async fn a_new_comment_from_the_same_contact_gets_its_own_private_reply(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let owner = owner(&app, "portfolio", IG).await;
+    live_automation(&app, &owner, json!({})).await;
+
+    comment(&app, IG, Comment::new("18000000000000001", "link")).await;
+    comment(&app, IG, Comment::new("18000000000000002", "link again")).await;
+
+    assert_eq!(sends(&app, IG).len(), 2);
+}
+
+#[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
+async fn the_form_starts_with_localised_defaults_and_rejects_what_instagram_cannot_send(
+    pool: PgPool,
+) {
+    let app = TestApp::new(pool).await;
+    let owner = owner(&app, "portfolio", IG).await;
+    let created = app
+        .send_json(
+            "POST",
+            &owner.uri("/automations"),
+            &owner.cookie,
+            &json!({"template_id": "comment-to-dm-link", "language": "pt-BR"}),
+        )
+        .await
+        .json();
+    assert_eq!(created["status"], "draft");
+    assert_eq!(created["draft_saved"], false);
+    assert_eq!(
+        created["answers"]["link_text"],
+        "Aqui está o link que você pediu 👇"
+    );
+    assert_eq!(
+        created["answers"]["link_buttons"],
+        json!([{"title": "Abrir link", "url": ""}])
+    );
+    assert!(
+        created["toggles"]
+            .as_object()
+            .unwrap()
+            .values()
+            .all(|on| on == false)
+    );
+    let id = created["id"].as_str().unwrap();
+
+    // Activating an unsaved form is refused.
+    assert_eq!(activate(&app, &owner, id, 0).await.status, 422);
+
+    let mut answers = link_answers(json!({}));
+    answers["media_id"] = Value::Null;
+    answers["keywords"] = json!([]);
+    answers["link_text"] = json!("a".repeat(641));
+    answers["link_buttons"] = json!([
+        {"title": "x".repeat(21), "url": "https://example.com"},
+        {"title": "ok", "url": "http://example.com"},
+        {"title": "ok", "url": "https://example.com"},
+        {"title": "ok", "url": "https://example.com"}
+    ]);
+    let rejected = save(&app, &owner, id, &answers).await;
+    assert_eq!(rejected.status, 422);
+    let errors = rejected.json()["errors"].clone();
+    let codes: Vec<(String, String)> = errors
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| {
+            let at = match (&e["index"], &e["part"]) {
+                (Value::Number(i), Value::String(p)) => format!("[{i}].{p}"),
+                _ => String::new(),
+            };
+            (
+                format!("{}{at}", e["field"].as_str().unwrap()),
+                e["code"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    for expected in [
+        ("media_id", "required"),
+        ("keywords", "required"),
+        ("link_text", "too_long"),
+        ("link_buttons", "too_many"),
+        ("link_buttons[0].title", "too_long"),
+        ("link_buttons[1].url", "invalid_url"),
+    ] {
+        assert!(
+            codes.contains(&(expected.0.into(), expected.1.into())),
+            "{expected:?} missing in {codes:?}"
+        );
+    }
+    let too_long = errors
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["field"] == "link_text")
+        .unwrap();
+    assert_eq!(
+        (too_long["limit"].clone(), too_long["unit"].clone()),
+        (json!(640), json!("chars"))
+    );
+
+    // Nothing was saved and nothing is live.
+    let detail = app
+        .with_cookie(
+            "GET",
+            &owner.uri(&format!("/automations/{id}")),
+            &owner.cookie,
+        )
+        .await
+        .json();
+    assert_eq!(detail["draft_saved"], false);
+    comment(&app, IG, Comment::new("18000000000000001", "link")).await;
+    assert!(sends(&app, IG).is_empty());
+
+    // Turning on a toggle whose requirement is off is rejected.
+    let toggled = app
+        .send_json(
+            "PUT",
+            &owner.uri(&format!("/automations/{id}")),
+            &owner.cookie,
+            &json!({"toggles": {"ask_to_follow": true}, "answers": link_answers(json!({}))}),
+        )
+        .await;
+    assert_eq!(toggled.status, 422);
+    assert_eq!(toggled.json()["errors"][0]["code"], "requires");
+}
+
+#[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
+async fn saving_keeps_a_draft_and_only_activate_makes_it_live(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let owner = owner(&app, "portfolio", IG).await;
+    let id = create(&app, &owner).await["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let saved = save(&app, &owner, &id, &link_answers(json!({})))
+        .await
+        .json();
+    assert_eq!(saved["status"], "draft");
+    assert_eq!(saved["draft_saved"], true);
+    assert_eq!(saved["live_version"], Value::Null);
+
+    comment(&app, IG, Comment::new("18000000000000001", "link")).await;
+    assert!(sends(&app, IG).is_empty());
+
+    let active = activate(&app, &owner, &id, saved["revision"].as_i64().unwrap())
+        .await
+        .json();
+    assert_eq!(active["live_version"], 1);
+    assert_eq!(active["has_unpublished_changes"], false);
+    comment(&app, IG, Comment::new("18000000000000002", "link")).await;
+    assert_eq!(sends(&app, IG).len(), 1);
+
+    // Saving again changes the draft only: the live keyword stays "link".
+    let edited = save(
+        &app,
+        &owner,
+        &id,
+        &link_answers(json!({"keywords": ["guide"]})),
+    )
+    .await
+    .json();
+    assert_eq!(edited["has_unpublished_changes"], true);
+    assert_eq!(edited["live_version"], 1);
+    comment(&app, IG, Comment::new("18000000000000003", "guide")).await;
+    comment(&app, IG, Comment::new("18000000000000004", "link")).await;
+    let recipients: Vec<Value> = sends(&app, IG)
+        .into_iter()
+        .map(|r| r.body.unwrap()["recipient"]["comment_id"].clone())
+        .collect();
+    assert_eq!(
+        recipients,
+        [json!("18000000000000002"), json!("18000000000000004")]
+    );
+
+    let listed = app
+        .with_cookie("GET", &owner.uri("/automations"), &owner.cookie)
+        .await
+        .json();
+    assert_eq!(listed.as_array().unwrap().len(), 1);
+    assert_eq!(listed[0]["id"], id.as_str());
+}
+
+#[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
+async fn lists_recent_posts_for_the_picker(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let owner = owner(&app, "portfolio", IG).await;
+    app.graph.respond(
+        GraphMethod::Get,
+        &format!("/{IG}/media"),
+        json!({"data": [
+            {"id": POST, "caption": "New guide", "media_type": "IMAGE", "media_product_type": "FEED",
+             "media_url": "https://example.com/1.jpg", "permalink": "https://example.com/p/1",
+             "timestamp": "2029-12-31T10:00:00+0000"},
+            {"id": OTHER_POST, "media_type": "VIDEO", "media_product_type": "REELS",
+             "thumbnail_url": "https://example.com/2.jpg"}
+        ]}),
+    );
+
+    let posts = app
+        .with_cookie("GET", &owner.uri("/media"), &owner.cookie)
+        .await;
+    assert_eq!(posts.status, 200);
+    let posts = posts.json();
+    assert_eq!(posts[0]["caption"], "New guide");
+    assert_eq!(posts[1]["thumbnail_url"], "https://example.com/2.jpg");
+    assert_eq!(posts[1]["caption"], Value::Null);
+    let call = &app
+        .graph
+        .calls_to(GraphMethod::Get, &format!("/{IG}/media"))[0];
+    assert_eq!(call.access_token, "synthetic-grant");
+    assert!(
+        call.query.contains(&(
+            "fields".into(),
+            "id,caption,media_type,media_product_type,thumbnail_url,media_url,permalink,timestamp"
+                .into()
+        ))
+    );
+    assert!(!posts.to_string().contains("synthetic-grant"));
+
+    app.graph.fail(
+        GraphMethod::Get,
+        &format!("/{IG}/media"),
+        graph_error(2, None),
+    );
+    assert_eq!(
+        app.with_cookie("GET", &owner.uri("/media"), &owner.cookie)
+            .await
+            .status,
+        502
+    );
+}
+
+#[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
+async fn a_used_private_reply_is_recorded_and_temporary_errors_are_retried(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let owner = owner(&app, "portfolio", IG).await;
+    live_automation(&app, &owner, json!({})).await;
+    let path = format!("/{IG}/messages");
+    app.graph
+        .fail(GraphMethod::Post, &path, graph_error(-1, Some(2_534_023)))
+        .fail(GraphMethod::Post, &path, graph_error(4, None))
+        .respond(GraphMethod::Post, &path, json!({"message_id": "mid.2"}));
+
+    comment(&app, IG, Comment::new("18000000000000001", "link")).await;
+    comment(&app, IG, Comment::new("18000000000000002", "link")).await;
+    assert_eq!(sends(&app, IG).len(), 2);
+    app.advance(Duration::minutes(1));
+    app.drain_jobs().await;
+    assert_eq!(sends(&app, IG).len(), 3);
+
+    let mut tx = dmchat_db::account::begin(&app.pool, owner.account)
+        .await
+        .unwrap();
+    let rows: Vec<(String, String, Option<String>)> = sqlx::query_as(
+        "SELECT comment_id, status, error_reason FROM outbound_message ORDER BY comment_id",
+    )
+    .fetch_all(&mut *tx)
+    .await
+    .unwrap();
+    assert_eq!(
+        rows,
+        [
+            (
+                "18000000000000001".into(),
+                "failed".into(),
+                Some("private reply already used".into())
+            ),
+            ("18000000000000002".into(), "sent".into(), None),
+        ]
+    );
+}
+
+#[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
+async fn account_a_cannot_read_or_affect_account_b(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let a = owner(&app, "business-a", IG).await;
+    let b = owner(&app, "business-b", OTHER_IG).await;
+    let b_automation =
+        live_automation(&app, &b, json!({"post_scope": "any", "media_id": null})).await;
+
+    // A's session reaching for B's Account or automation: 404 everywhere.
+    let foreign = |path: &str| format!("/api/accounts/{}{path}", b.account);
+    let automation = format!("/automations/{b_automation}");
+    for (method, uri) in [
+        ("GET", foreign("/automations")),
+        ("GET", foreign("/media")),
+        ("GET", foreign(&automation)),
+    ] {
+        assert_eq!(
+            app.with_cookie(method, &uri, &a.cookie).await.status,
+            404,
+            "{method} {uri}"
+        );
+    }
+    for (method, uri) in [
+        ("PUT", foreign(&automation)),
+        ("POST", foreign("/automations")),
+        ("POST", foreign(&format!("{automation}/activate"))),
+    ] {
+        let body = json!({"toggles": {}, "answers": link_answers(json!({})),
+                          "template_id": "comment-to-dm-link", "language": "en",
+                          "revision": 1});
+        assert_eq!(
+            app.send_json(method, &uri, &a.cookie, &body).await.status,
+            404,
+            "{method} {uri}"
+        );
+    }
+    // B's automation id under A's own Account is not found either.
+    assert_eq!(
+        app.with_cookie("GET", &a.uri(&automation), &a.cookie)
+            .await
+            .status,
+        404
+    );
+    assert_eq!(
+        save(&app, &a, &b_automation, &link_answers(json!({})))
+            .await
+            .status,
+        404
+    );
+    assert_eq!(activate(&app, &a, &b_automation, 1).await.status, 404);
+    // Without a session: 401.
+    assert_eq!(app.get(&a.uri("/automations")).await.status, 401);
+
+    // A sees none of B's automations, and B's are unchanged.
+    let listed = app
+        .with_cookie("GET", &a.uri("/automations"), &a.cookie)
+        .await
+        .json();
+    assert_eq!(listed, json!([]));
+    let b_detail = app
+        .with_cookie("GET", &b.uri(&automation), &b.cookie)
+        .await
+        .json();
+    assert_eq!(b_detail["answers"]["keywords"], json!(["link"]));
+
+    // A comment on A's Instagram account never runs B's automation.
+    comment(&app, IG, Comment::new("18000000000000001", "link")).await;
+    assert!(sends(&app, IG).is_empty());
+    assert!(sends(&app, OTHER_IG).is_empty());
+    comment(&app, OTHER_IG, Comment::new("18000000000000002", "link")).await;
+    assert_eq!(sends(&app, OTHER_IG).len(), 1);
+}
+
+// ---- Regressions from review --------------------------------------------
+
+fn session_id(cookie: &str) -> Uuid {
+    cookie.strip_prefix("session=").unwrap().parse().unwrap()
+}
+
+#[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
+async fn a_sign_in_cannot_reassign_an_account_while_a_request_uses_its_grant(pool: PgPool) {
+    use dmchat_db::session::{self, Access};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let app = TestApp::new(pool).await;
+    let old = owner(&app, "business-a", IG).await;
+    let Access::Granted(mut tx) = session::authorize(
+        &app.pool,
+        session_id(&old.cookie),
+        old.account,
+        app.clock_now(),
+    )
+    .await
+    .unwrap() else {
+        panic!("the session grants its Account");
+    };
+    let released = AtomicBool::new(false);
+    let holder = async {
+        // While the request holds its grant, the credentials it reads are the
+        // granting business's, however long another sign-in has been waiting.
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        let credentials = dmchat_db::account::credentials(&mut tx, old.account)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(credentials.business, "business-a");
+        released.store(true, Ordering::SeqCst);
+        tx.commit().await.unwrap();
+    };
+    let takeover = async {
+        let cookie = app.sign_in("business-b", &[IG]).await;
+        // The reassignment only went through after the request finished.
+        assert!(released.load(Ordering::SeqCst));
+        cookie
+    };
+    let (_, _new_cookie) = tokio::join!(holder, takeover);
+
+    // Afterwards the old session holds no grant and never reaches Meta.
+    let media_calls = app
+        .graph
+        .calls_to(GraphMethod::Get, &format!("/{IG}/media"))
+        .len();
+    assert_eq!(
+        app.with_cookie("GET", &old.uri("/media"), &old.cookie)
+            .await
+            .status,
+        404
+    );
+    assert_eq!(
+        app.with_cookie("GET", &old.uri("/automations"), &old.cookie)
+            .await
+            .status,
+        404
+    );
+    assert_eq!(
+        app.graph
+            .calls_to(GraphMethod::Get, &format!("/{IG}/media"))
+            .len(),
+        media_calls
+    );
+}
+
+#[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
+async fn tenant_rows_cannot_reference_another_accounts_channel_account(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let a = app.seed_instagram_account(IG).await;
+    let b = app.seed_instagram_account(OTHER_IG).await;
+    let mut tx = dmchat_db::account::begin(&app.pool, a.account_id)
+        .await
+        .unwrap();
+    let bypass: bool = sqlx::query_scalar(
+        "SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname=current_user",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    if bypass {
+        // Exercise the policies when a local runner uses an administrator.
+        let role = format!("test_{}", Uuid::new_v4().simple());
+        sqlx::raw_sql(&format!(
+            "CREATE ROLE {role}; GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO {role}; SET LOCAL ROLE {role}"
+        ))
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    }
+    let contact = Uuid::new_v4();
+    sqlx::query("INSERT INTO contact (id, account_id, created_at) VALUES ($1, $2, now())")
+        .bind(contact)
+        .bind(a.account_id)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    // B's channel account is invisible to A...
+    let visible: i64 = sqlx::query_scalar("SELECT count(*) FROM channel_account")
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(visible, 1);
+    // ...and no A row may point at it.
+    let inserts = [
+        "INSERT INTO contact_identity (id, account_id, contact_id, channel_account_id, external_id, created_at)
+         VALUES (gen_random_uuid(), $1, $2, $3, '9000000000000001', now())",
+        "INSERT INTO comment_event (id, account_id, channel_account_id, contact_id, comment_id, media_id, text, received_at)
+         VALUES (gen_random_uuid(), $1, $3, $2, '18000000000000001', '8000000000000001', 'link', now())",
+        "INSERT INTO outbound_message (id, account_id, channel_account_id, contact_id, kind, idempotency_key, created_at)
+         VALUES (gen_random_uuid(), $1, $3, $2, 'message', gen_random_uuid()::text, now())",
+    ];
+    for sql in inserts {
+        let mut attempt = sqlx::Connection::begin(&mut *tx).await.unwrap();
+        let error = sqlx::query(sql)
+            .bind(a.account_id)
+            .bind(contact)
+            .bind(b.channel_account_id)
+            .execute(&mut *attempt)
+            .await
+            .expect_err(sql);
+        assert_eq!(
+            error.as_database_error().and_then(|e| e.code()).as_deref(),
+            Some("23503"),
+            "{sql}: {error}"
+        );
+        attempt.rollback().await.unwrap();
+        // The same row pointing at A's own channel account is accepted.
+        let mut attempt = sqlx::Connection::begin(&mut *tx).await.unwrap();
+        sqlx::query(sql)
+            .bind(a.account_id)
+            .bind(contact)
+            .bind(a.channel_account_id)
+            .execute(&mut *attempt)
+            .await
+            .unwrap();
+        attempt.rollback().await.unwrap();
+    }
+    tx.rollback().await.unwrap();
+}
+
+#[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
+async fn a_run_follows_the_version_its_trigger_was_published_with(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let owner = owner(&app, "portfolio", IG).await;
+    let id = live_automation(&app, &owner, json!({"post_scope": "any", "media_id": null})).await;
+
+    // A comment matches the live trigger...
+    let mut routing = dmchat_db::account::begin(&app.pool, owner.account)
+        .await
+        .unwrap();
+    let matched = dmchat_db::automation::live_comment_triggers(&mut routing, owner.account)
+        .await
+        .unwrap();
+    assert_eq!(matched[0].keywords, ["link"]);
+
+    // ...then a publish changes both the keyword and the link...
+    let mut answers = link_answers(json!({"post_scope": "any", "media_id": null}));
+    answers["keywords"] = json!(["guide"]);
+    answers["link_buttons"] = json!([{"title": "Shop", "url": "https://example.com/new"}]);
+    let saved = save(&app, &owner, &id, &answers).await.json();
+    let published = activate(&app, &owner, &id, saved["revision"].as_i64().unwrap()).await;
+    assert_eq!(published.json()["live_version"], 2);
+
+    // ...and the run still gets the version that matched: the old link.
+    let flow = dmchat_db::automation::flow_version(
+        &mut routing,
+        owner.account,
+        matched[0].flow_version_id,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    routing.commit().await.unwrap();
+    assert!(flow.to_string().contains("https://example.com/guide"));
+    assert!(!flow.to_string().contains("https://example.com/new"));
+
+    // New comments see the new trigger and version together.
+    comment(&app, IG, Comment::new("18000000000000001", "guide")).await;
+    let sent = sends(&app, IG);
+    assert_eq!(sent.len(), 1);
+    assert!(
+        sent[0]
+            .body
+            .as_ref()
+            .unwrap()
+            .to_string()
+            .contains("https://example.com/new")
+    );
+}
+
+#[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
+async fn activate_publishes_only_the_revision_it_names(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let owner = owner(&app, "portfolio", IG).await;
+    let id = create(&app, &owner).await["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let first = save(&app, &owner, &id, &link_answers(json!({})))
+        .await
+        .json();
+    // Another tab saves a keyword-only change before this tab activates.
+    let second = save(
+        &app,
+        &owner,
+        &id,
+        &link_answers(json!({"keywords": ["guide"]})),
+    )
+    .await
+    .json();
+    assert_eq!(second["revision"], first["revision"].as_i64().unwrap() + 1);
+
+    let stale = activate(&app, &owner, &id, first["revision"].as_i64().unwrap()).await;
+    assert_eq!(stale.status, 409);
+    let detail = app
+        .with_cookie(
+            "GET",
+            &owner.uri(&format!("/automations/{id}")),
+            &owner.cookie,
+        )
+        .await
+        .json();
+    assert_eq!(detail["status"], "draft");
+
+    let live = activate(&app, &owner, &id, second["revision"].as_i64().unwrap())
+        .await
+        .json();
+    assert_eq!(live["has_unpublished_changes"], false);
+    comment(&app, IG, Comment::new("18000000000000001", "link")).await;
+    comment(&app, IG, Comment::new("18000000000000002", "guide")).await;
+    let recipients: Vec<Value> = sends(&app, IG)
+        .into_iter()
+        .map(|r| r.body.unwrap()["recipient"]["comment_id"].clone())
+        .collect();
+    assert_eq!(recipients, [json!("18000000000000002")]);
+}
+
+/// `(comment id, contact partition)` of every queued `process_comment`, in
+/// queue order.
+async fn queued_comments(app: &TestApp, account: Uuid) -> Vec<(String, String)> {
+    let mut tx = dmchat_db::account::begin(&app.pool, account).await.unwrap();
+    sqlx::query_as(
+        "SELECT c.comment_id, j.partition_key FROM job j
+           JOIN comment_event c ON c.id = (j.payload->>'comment_event_id')::uuid
+          WHERE j.kind = 'process_comment' ORDER BY j.id",
+    )
+    .fetch_all(&mut *tx)
+    .await
+    .unwrap()
+}
+
+fn batch(comments: &[(&str, &str)]) -> Value {
+    fixtures::delivery(
+        comments
+            .iter()
+            .map(|(id, author)| Comment::new(id, "link").by(author).entry(IG))
+            .collect(),
+    )
+}
+
+#[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
+async fn deliveries_fan_out_in_arrival_order_even_when_a_worker_stalls(pool: PgPool) {
+    const X: &str = "9000000000000001";
+    const Y: &str = "9000000000000002";
+    let app = TestApp::new(pool).await;
+    let owner = owner(&app, "portfolio", IG).await;
+    app.drain_jobs().await;
+
+    app.post_webhook(&batch(&[("c1", X), ("c2", Y)])).await;
+    app.post_webhook(&batch(&[("c3", Y), ("c4", X)])).await;
+    // Worker A claims the first delivery and stalls.
+    let stalled = dmchat_jobs::claim(&app.pool, app.clock_now(), dmchat_worker::LEASE)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stalled.kind, dmchat_jobs::kind::PROCESS_RAW_EVENT);
+    // Worker B must not dispatch the later delivery first.
+    let other = dmchat_worker::run_once(&app.worker_context())
+        .await
+        .unwrap();
+    assert!(other.is_none(), "{other:?}");
+
+    // Once A's lease expires the deliveries are dispatched in order.
+    app.advance(Duration::minutes(6));
+    app.drain_jobs().await;
+    let queued = queued_comments(&app, owner.account).await;
+    let ids: Vec<&str> = queued.iter().map(|(c, _)| c.as_str()).collect();
+    assert_eq!(ids, ["c1", "c2", "c3", "c4"]);
+    // One partition per contact: X's and Y's work can run in parallel.
+    assert_eq!(queued[0].1, queued[3].1);
+    assert_eq!(queued[1].1, queued[2].1);
+    assert_ne!(queued[0].1, queued[1].1);
+}
+
+#[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
+async fn two_workers_on_reverse_order_batches_neither_deadlock_nor_reorder(pool: PgPool) {
+    const X: &str = "9000000000000001";
+    const Y: &str = "9000000000000002";
+    let app = TestApp::new(pool).await;
+    let owner = owner(&app, "portfolio", IG).await;
+    live_automation(&app, &owner, json!({"post_scope": "any", "media_id": null})).await;
+    app.drain_jobs().await;
+    for round in 0..5 {
+        let (a, b, c, d) = (
+            format!("a{round}"),
+            format!("b{round}"),
+            format!("c{round}"),
+            format!("d{round}"),
+        );
+        app.post_webhook(&batch(&[(&a, X), (&b, Y)])).await;
+        app.post_webhook(&batch(&[(&c, Y), (&d, X)])).await;
+    }
+    let work = |ctx: dmchat_worker::WorkerContext| async move {
+        while let Some(handled) = dmchat_worker::run_once(&ctx).await.unwrap() {
+            assert!(handled.result.is_ok(), "{handled:?}");
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        tokio::join!(work(app.worker_context()), work(app.worker_context()))
+    })
+    .await
+    .expect("no deadlock");
+    app.drain_jobs().await;
+
+    let queued = queued_comments(&app, owner.account).await;
+    let ids: Vec<String> = queued.iter().map(|(c, _)| c.clone()).collect();
+    let expected: Vec<String> = (0..5)
+        .flat_map(|r| ["a", "b", "c", "d"].map(|p| format!("{p}{r}")))
+        .collect();
+    assert_eq!(ids, expected);
+    assert_eq!(sends(&app, IG).len(), 20);
+}
+
+#[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
+async fn a_late_duplicate_does_not_change_the_contact(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let owner = owner(&app, "portfolio", IG).await;
+    let first = Comment::new("18000000000000001", "hello").named("old_name");
+    comment(&app, IG, first.clone()).await;
+    app.advance(Duration::hours(1));
+    let newer_at = app.clock_now();
+    comment(
+        &app,
+        IG,
+        Comment::new("18000000000000002", "hi again").named("new_name"),
+    )
+    .await;
+
+    // Meta redelivers the older comment much later.
+    app.advance(Duration::hours(1));
+    comment(&app, IG, first).await;
+
+    let mut tx = dmchat_db::account::begin(&app.pool, owner.account)
+        .await
+        .unwrap();
+    let (username, last_inbound): (String, chrono::DateTime<chrono::Utc>) = sqlx::query_as(
+        "SELECT i.username, c.last_inbound_at FROM contact_identity i
+           JOIN contact c ON c.id = i.contact_id",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    assert_eq!(username, "new_name");
+    assert_eq!(last_inbound, newer_at);
+}

@@ -2,6 +2,7 @@
 !Cargo.toml
 !Cargo.lock
 !crates/
+!templates/
 !web/
 !Caddyfile
 web/node_modules

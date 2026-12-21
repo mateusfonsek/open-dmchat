@@ -4,7 +4,7 @@
 //! "time":..., "changes":[...]} | {"id":..., "messaging":[...]}]}`. Meta may
 //! batch entries for several Instagram accounts in one delivery.
 
-use dmchat_channel_sdk::WebhookEntry;
+use dmchat_channel_sdk::{ChannelEvent, CommentCreated, WebhookEntry};
 use serde_json::Value;
 
 /// The `object` value of Instagram deliveries.
@@ -56,10 +56,128 @@ pub fn entries(
         .collect())
 }
 
+/// A change or messaging item of an entry that could not be understood.
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum EventParseError {
+    #[error("comment change {0} lacks {1}")]
+    MalformedComment(usize, &'static str),
+}
+
+/// Parses the events of one entry. Items DMChat does not handle yet are
+/// skipped; malformed items are reported in place.
+///
+/// Comments arrive as `changes[] {field: "comments", value: {id, text,
+/// from: {id, username}, media: {id}, parent_id?}}`; the comment id may also
+/// be named `comment_id`, so both are accepted.
+pub fn events(entry: &WebhookEntry) -> Vec<Result<ChannelEvent, EventParseError>> {
+    let changes = entry.body.get("changes").and_then(Value::as_array);
+    changes
+        .into_iter()
+        .flatten()
+        .enumerate()
+        .filter(|(_, change)| change.get("field").and_then(Value::as_str) == Some("comments"))
+        .map(|(index, change)| comment(index, change.get("value").unwrap_or(&Value::Null)))
+        .collect()
+}
+
+fn id_of(value: Option<&Value>) -> Option<String> {
+    match value? {
+        Value::String(s) if !s.is_empty() => Some(s.clone()),
+        Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    }
+}
+
+fn comment(index: usize, value: &Value) -> Result<ChannelEvent, EventParseError> {
+    let missing = |what| EventParseError::MalformedComment(index, what);
+    let comment_id = id_of(value.get("id"))
+        .or_else(|| id_of(value.get("comment_id")))
+        .ok_or(missing("an id"))?;
+    let from = value.get("from").ok_or(missing("from"))?;
+    Ok(ChannelEvent::CommentCreated(CommentCreated {
+        comment_id,
+        media_id: id_of(value.get("media").and_then(|m| m.get("id"))).ok_or(missing("media.id"))?,
+        text: value
+            .get("text")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+        from_id: id_of(from.get("id")).ok_or(missing("from.id"))?,
+        from_username: from
+            .get("username")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        parent_id: id_of(value.get("parent_id")),
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn entry(changes: Value) -> WebhookEntry {
+        WebhookEntry {
+            channel_account_id: "1000".into(),
+            body: json!({"id": "1000", "time": 1, "changes": changes}),
+        }
+    }
+
+    #[test]
+    fn parses_root_comments_and_replies() {
+        let parsed = events(&entry(json!([
+            {"field": "comments", "value": {
+                "id": "c1", "text": "Link!", "from": {"id": "u1", "username": "someone"},
+                "media": {"id": "m1", "media_product_type": "FEED"}}},
+            {"field": "comments", "value": {
+                "comment_id": "c2", "text": "link", "from": {"id": "u1"},
+                "media": {"id": "m1"}, "parent_id": "c1"}},
+            {"field": "mentions", "value": {}}
+        ])));
+        assert_eq!(
+            parsed,
+            [
+                Ok(ChannelEvent::CommentCreated(CommentCreated {
+                    comment_id: "c1".into(),
+                    media_id: "m1".into(),
+                    text: "Link!".into(),
+                    from_id: "u1".into(),
+                    from_username: Some("someone".into()),
+                    parent_id: None,
+                })),
+                Ok(ChannelEvent::CommentCreated(CommentCreated {
+                    comment_id: "c2".into(),
+                    media_id: "m1".into(),
+                    text: "link".into(),
+                    from_id: "u1".into(),
+                    from_username: None,
+                    parent_id: Some("c1".into()),
+                })),
+            ]
+        );
+    }
+
+    #[test]
+    fn reports_malformed_comments_without_hiding_others() {
+        let parsed = events(&entry(json!([
+            {"field": "comments", "value": {"text": "x", "from": {"id": "u1"}, "media": {"id": "m1"}}},
+            {"field": "comments", "value": {"id": "c3", "text": "x", "from": {"id": "u1"}}}
+        ])));
+        assert_eq!(
+            parsed,
+            [
+                Err(EventParseError::MalformedComment(0, "an id")),
+                Err(EventParseError::MalformedComment(1, "media.id")),
+            ]
+        );
+        assert!(
+            events(&WebhookEntry {
+                channel_account_id: "1".into(),
+                body: json!({"messaging": []})
+            })
+            .is_empty()
+        );
+    }
 
     #[test]
     fn splits_a_batched_delivery_by_account() {

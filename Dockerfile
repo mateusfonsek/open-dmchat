@@ -13,11 +13,13 @@ FROM rust:1.100.1-bookworm@sha256:ee8a3230f0354f37138a93947f3e75893448215e160623
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates/ crates/
+# Templates are embedded into the binaries at compile time (ADR-0010).
+COPY templates/ templates/
 # Refresh local sources even when an older checkout reuses this dependency cache.
 ARG TARGETARCH
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,id=dmchat-target-${TARGETARCH},target=/src/target,sharing=locked \
-    find crates -type f -exec touch {} + && \
+    find crates templates -type f -exec touch {} + && \
     cargo build --release --locked --bin api --bin worker && \
     install -s target/release/api target/release/worker /usr/local/bin/
 

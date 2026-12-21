@@ -21,6 +21,7 @@ const STATE: Duration = Duration::minutes(10);
 
 pub fn routes() -> Router<AppState> {
     Router::new()
+        .merge(crate::automations::routes())
         .route("/auth/start", get(start))
         .route("/auth/callback", get(callback))
         .route("/auth/logout", post(logout))
@@ -175,8 +176,30 @@ async fn logout(State(app): State<AppState>, headers: HeaderMap) -> Result<Respo
     Ok(res)
 }
 
-fn db_error(_: sqlx::Error) -> StatusCode {
+pub(crate) fn db_error(error: sqlx::Error) -> StatusCode {
+    tracing::error!(%error, "database error");
     StatusCode::INTERNAL_SERVER_ERROR
+}
+
+/// Checks that the session cookie grants `account_id` and returns the
+/// Account's scoped transaction, in which the grant stays valid (the channel
+/// account cannot be reassigned until it ends). 401 without a valid session,
+/// 404 when the Account is not granted (its existence is not revealed).
+/// Commit it before calling Meta.
+pub(crate) async fn authorize(
+    app: &AppState,
+    headers: &HeaderMap,
+    account_id: Uuid,
+) -> Result<sqlx::Transaction<'static, sqlx::Postgres>, StatusCode> {
+    let id = cookie(headers, "session").ok_or(StatusCode::UNAUTHORIZED)?;
+    match session::authorize(&app.pool, id, account_id, app.clock.now())
+        .await
+        .map_err(db_error)?
+    {
+        session::Access::Granted(tx) => Ok(tx),
+        session::Access::NotGranted => Err(StatusCode::NOT_FOUND),
+        session::Access::NoSession => Err(StatusCode::UNAUTHORIZED),
+    }
 }
 
 async fn grants(app: &AppState, headers: &HeaderMap) -> Result<Vec<Uuid>, StatusCode> {

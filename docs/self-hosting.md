@@ -54,7 +54,7 @@ there is no default. CI checks variable names with
 | `META_APP_SECRET` | API | — | OAuth exchange, state signing and webhook signature verification. |
 | `META_LOGIN_CONFIG_ID` | API | — | Facebook Login for Business configuration ID. |
 | `WEBHOOK_VERIFY_TOKEN` | API | — | Random value shared with Meta for callback verification. |
-| `TOKEN_ENCRYPTION_KEY` | API | — | Persistent 32-byte key encoded as 64 hex digits for Instagram tokens at rest. |
+| `TOKEN_ENCRYPTION_KEY` | API, worker | — | Persistent 32-byte key encoded as 64 hex digits for Instagram tokens at rest. The worker decrypts tokens to send messages, so both must share it. |
 | `COOKIE_SECURE` | Optional, API | `true` | Set false only for loopback HTTP. Compose keeps the secure default. |
 | `API_BIND_ADDR` | Optional, API | `0.0.0.0:8080` | Listener address. Compose uses this default for the proxy. |
 | `WORKER_POLL_INTERVAL_MS` | Optional, worker | `1000` | Milliseconds to wait when the queue is empty. |

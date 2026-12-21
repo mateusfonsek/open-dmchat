@@ -1,0 +1,82 @@
+//! The templates shipped with DMChat (`templates/<id>/v<N>.json`, ADR-0010),
+//! embedded at compile time and seeded into the database at startup.
+//!
+//! Adding a template version: add the file and a line to [`FILES`]. A
+//! released version is never edited; publish a new version instead.
+
+use crate::template::Template;
+
+/// `(template id, version, JSON)` of every shipped template version.
+pub const FILES: &[(&str, i32, &str)] = &[(
+    "comment-to-dm-link",
+    1,
+    include_str!("../../../templates/comment-to-dm-link/v1.json"),
+)];
+
+/// Every shipped template, parsed.
+///
+/// Panics on an invalid file: the tests below make that a CI failure.
+pub fn all() -> Vec<Template> {
+    FILES
+        .iter()
+        .map(|(id, version, json)| {
+            Template::from_json(json)
+                .unwrap_or_else(|e| panic!("template {id} v{version} is invalid: {e}"))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::*;
+    use crate::template::{Toggles, render};
+
+    #[test]
+    fn every_template_file_is_in_the_catalogue_and_passes_the_checks() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../templates");
+        let mut on_disk = Vec::new();
+        for dir in std::fs::read_dir(&root).unwrap() {
+            let dir = dir.unwrap();
+            for file in std::fs::read_dir(dir.path()).unwrap() {
+                let name = file.unwrap().file_name().into_string().unwrap();
+                let version: i32 = name
+                    .strip_prefix('v')
+                    .and_then(|n| n.strip_suffix(".json"))
+                    .and_then(|n| n.parse().ok())
+                    .unwrap_or_else(|| panic!("unexpected template file {name}"));
+                on_disk.push((dir.file_name().into_string().unwrap(), version));
+            }
+        }
+        on_disk.sort();
+        let mut listed: Vec<_> = FILES
+            .iter()
+            .map(|(id, v, _)| (id.to_string(), *v))
+            .collect();
+        listed.sort();
+        assert_eq!(on_disk, listed, "templates on disk and in FILES differ");
+
+        for ((id, version, _), template) in FILES.iter().zip(all()) {
+            assert_eq!((template.id.as_str(), template.version), (*id, *version));
+            assert_eq!(template.check(), Ok(()), "{id} v{version}");
+        }
+    }
+
+    #[test]
+    fn comment_to_dm_link_renders_the_link_message_with_every_toggle_off() {
+        let template = all().into_iter().next().unwrap();
+        let mut answers = template.default_answers("pt-BR");
+        assert_eq!(answers["link_text"], "Aqui está o link que você pediu 👇");
+        answers.insert(
+            "link_buttons".into(),
+            serde_json::json!([{"title": "Abrir link", "url": "https://example.com"}]),
+        );
+        let flow = render(&template, &template.default_toggles(), &answers).unwrap();
+        assert_eq!(flow.nodes.len(), 1);
+        assert_eq!(flow.validate(), Ok(()));
+        // Toggles are all off by default; the default answers use the link only.
+        assert!(template.default_toggles().values().all(|on| !on));
+        assert!(render(&template, &Toggles::new(), &answers).is_ok());
+    }
+}

@@ -1,0 +1,155 @@
+{
+  "id": "comment-to-dm-link",
+  "version": 1,
+  "name": "comment_to_dm_link.name",
+  "trigger": {
+    "type": "comment",
+    "post_scope": "post_scope",
+    "media_id": "media_id",
+    "keywords": "keywords",
+    "exclude_keywords": "exclude_keywords",
+    "include_replies": "include_replies"
+  },
+  "toggles": {
+    "like_comment": { "label": "comment_to_dm_link.toggle.like_comment", "default": false },
+    "public_reply": { "label": "comment_to_dm_link.toggle.public_reply", "default": false },
+    "welcome_message": { "label": "comment_to_dm_link.toggle.welcome_message", "default": false },
+    "ask_to_follow": {
+      "label": "comment_to_dm_link.toggle.ask_to_follow",
+      "default": false,
+      "requires": ["welcome_message"]
+    }
+  },
+  "answers": {
+    "post_scope": { "type": "post_scope", "label": "comment_to_dm_link.answer.post_scope", "default": "specific" },
+    "media_id": { "type": "media", "label": "comment_to_dm_link.answer.media_id", "default": null },
+    "keywords": { "type": "keywords", "label": "comment_to_dm_link.answer.keywords", "default": [] },
+    "exclude_keywords": {
+      "type": "keywords",
+      "label": "comment_to_dm_link.answer.exclude_keywords",
+      "default": []
+    },
+    "include_replies": {
+      "type": "boolean",
+      "label": "comment_to_dm_link.answer.include_replies",
+      "default": false
+    },
+    "public_reply_variants": {
+      "type": "text_list",
+      "label": "comment_to_dm_link.answer.public_reply_variants",
+      "enabledWhen": "public_reply",
+      "min_items": 1,
+      "max_items": 3,
+      "default": [
+        { "i18n": "comment_to_dm_link.default.public_reply_1" },
+        { "i18n": "comment_to_dm_link.default.public_reply_2" },
+        { "i18n": "comment_to_dm_link.default.public_reply_3" }
+      ]
+    },
+    "welcome_text": {
+      "type": "text",
+      "label": "comment_to_dm_link.answer.welcome_text",
+      "enabledWhen": "welcome_message",
+      "default": { "i18n": "comment_to_dm_link.default.welcome_text" }
+    },
+    "welcome_button_title": {
+      "type": "text",
+      "label": "comment_to_dm_link.answer.welcome_button_title",
+      "enabledWhen": "welcome_message",
+      "default": { "i18n": "comment_to_dm_link.default.welcome_button_title" }
+    },
+    "follow_text": {
+      "type": "text",
+      "label": "comment_to_dm_link.answer.follow_text",
+      "enabledWhen": "ask_to_follow",
+      "default": { "i18n": "comment_to_dm_link.default.follow_text" }
+    },
+    "follow_button_title": {
+      "type": "text",
+      "label": "comment_to_dm_link.answer.follow_button_title",
+      "enabledWhen": "ask_to_follow",
+      "default": { "i18n": "comment_to_dm_link.default.follow_button_title" }
+    },
+    "link_text": {
+      "type": "text",
+      "label": "comment_to_dm_link.answer.link_text",
+      "default": { "i18n": "comment_to_dm_link.default.link_text" }
+    },
+    "link_buttons": {
+      "type": "url_buttons",
+      "label": "comment_to_dm_link.answer.link_buttons",
+      "min_items": 1,
+      "max_items": 3,
+      "default": [{ "title": { "i18n": "comment_to_dm_link.default.link_button_title" }, "url": "" }]
+    }
+  },
+  "flow": {
+    "start": "4f6b8a0e-2d1c-4c8e-9a51-6c3e2b7d9f10",
+    "nodes": {
+      "4f6b8a0e-2d1c-4c8e-9a51-6c3e2b7d9f10": {
+        "type": "send_message",
+        "text": { "answer": "link_text" },
+        "buttons": { "answer": "link_buttons" },
+        "next": null
+      }
+    }
+  },
+  "i18n": {
+    "en": {
+      "comment_to_dm_link.name": "Comment → DM link",
+      "comment_to_dm_link.toggle.like_comment": "Like the comment",
+      "comment_to_dm_link.toggle.public_reply": "Reply publicly to the comment",
+      "comment_to_dm_link.toggle.welcome_message": "Send a welcome message first",
+      "comment_to_dm_link.toggle.ask_to_follow": "Ask to follow before sending the link",
+      "comment_to_dm_link.answer.post_scope": "Which post",
+      "comment_to_dm_link.answer.media_id": "Post",
+      "comment_to_dm_link.answer.keywords": "Keywords",
+      "comment_to_dm_link.answer.exclude_keywords": "Exclude keywords",
+      "comment_to_dm_link.answer.include_replies": "Also react to replies inside comment threads",
+      "comment_to_dm_link.answer.public_reply_variants": "Public replies (one is picked at random)",
+      "comment_to_dm_link.answer.welcome_text": "Welcome message",
+      "comment_to_dm_link.answer.welcome_button_title": "Welcome button",
+      "comment_to_dm_link.answer.follow_text": "Follow request",
+      "comment_to_dm_link.answer.follow_button_title": "“I’m following” button",
+      "comment_to_dm_link.answer.link_text": "Link message",
+      "comment_to_dm_link.answer.link_buttons": "Link buttons",
+      "comment_to_dm_link.default.public_reply_1": "Sent you a DM! 📩",
+      "comment_to_dm_link.default.public_reply_2": "Check your DMs 😉",
+      "comment_to_dm_link.default.public_reply_3": "Just sent it to you!",
+      "comment_to_dm_link.default.welcome_text": "Hi! Thanks for your comment. Tap the button below and I’ll send you the link.",
+      "comment_to_dm_link.default.welcome_button_title": "Send me the link",
+      "comment_to_dm_link.default.follow_text": "Almost there! Follow us, then tap the button below to get the link.",
+      "comment_to_dm_link.default.follow_button_title": "I’m following",
+      "comment_to_dm_link.default.link_text": "Here’s the link you asked for 👇",
+      "comment_to_dm_link.default.link_button_title": "Open link"
+    },
+    "pt-BR": {
+      "comment_to_dm_link.name": "Comentário → link por DM",
+      "comment_to_dm_link.toggle.like_comment": "Curtir o comentário",
+      "comment_to_dm_link.toggle.public_reply": "Responder publicamente ao comentário",
+      "comment_to_dm_link.toggle.welcome_message": "Enviar uma mensagem de boas-vindas antes",
+      "comment_to_dm_link.toggle.ask_to_follow": "Pedir para seguir antes de enviar o link",
+      "comment_to_dm_link.answer.post_scope": "Qual post",
+      "comment_to_dm_link.answer.media_id": "Post",
+      "comment_to_dm_link.answer.keywords": "Palavras-chave",
+      "comment_to_dm_link.answer.exclude_keywords": "Palavras-chave de exclusão",
+      "comment_to_dm_link.answer.include_replies": "Reagir também a respostas dentro de comentários",
+      "comment_to_dm_link.answer.public_reply_variants": "Respostas públicas (uma é sorteada)",
+      "comment_to_dm_link.answer.welcome_text": "Mensagem de boas-vindas",
+      "comment_to_dm_link.answer.welcome_button_title": "Botão de boas-vindas",
+      "comment_to_dm_link.answer.follow_text": "Pedido para seguir",
+      "comment_to_dm_link.answer.follow_button_title": "Botão “Já estou seguindo”",
+      "comment_to_dm_link.answer.link_text": "Mensagem com o link",
+      "comment_to_dm_link.answer.link_buttons": "Botões de link",
+      "comment_to_dm_link.default.public_reply_1": "Te enviei por DM! 📩",
+      "comment_to_dm_link.default.public_reply_2": "Confere sua DM 😉",
+      "comment_to_dm_link.default.public_reply_3": "Acabei de te enviar!",
+      "comment_to_dm_link.default.welcome_text": "Oi! Obrigado pelo comentário. Toque no botão abaixo e eu te envio o link.",
+      "comment_to_dm_link.default.welcome_button_title": "Me envie o link",
+      "comment_to_dm_link.default.follow_text": "Quase lá! Siga a gente e toque no botão abaixo para receber o link.",
+      "comment_to_dm_link.default.follow_button_title": "Já estou seguindo",
+      "comment_to_dm_link.default.link_text": "Aqui está o link que você pediu 👇",
+      "comment_to_dm_link.default.link_button_title": "Abrir link"
+    }
+  }
+}

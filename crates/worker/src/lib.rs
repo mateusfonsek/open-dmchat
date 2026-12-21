@@ -26,6 +26,8 @@ pub struct WorkerContext {
     pub pool: PgPool,
     pub clock: Arc<dyn Clock>,
     pub graph: Arc<dyn GraphApi>,
+    /// Decrypts Business connection tokens for Graph calls.
+    pub token_key: dmchat_db::token::TokenKey,
 }
 
 /// What a handler wants done with its job.

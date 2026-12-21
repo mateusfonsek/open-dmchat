@@ -1,7 +1,7 @@
 //! System operations over a sign-in's complete grant.
 use crate::account::identity_transaction;
 use chrono::{DateTime, Utc};
-use sqlx::PgPool;
+use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 pub struct SharedAccount {
@@ -115,4 +115,56 @@ pub async fn sign_out(pool: &PgPool, id: Uuid) -> sqlx::Result<()> {
         .execute(pool)
         .await?;
     Ok(())
+}
+
+/// The outcome of [`authorize`].
+pub enum Access {
+    /// No valid session.
+    NoSession,
+    /// The session does not grant this Account.
+    NotGranted,
+    /// A transaction scoped to the Account. The grant was checked inside it
+    /// and the Account's channel account is locked against reassignment
+    /// (`FOR SHARE`) until it ends, so credentials read or changes made in it
+    /// belong to the Business connection that granted the session.
+    Granted(Transaction<'static, Postgres>),
+}
+
+/// Checks that session `id` grants `account_id` and returns the Account's
+/// scoped transaction. Commit it before calling Meta.
+pub async fn authorize(
+    pool: &PgPool,
+    id: Uuid,
+    account_id: Uuid,
+    now: DateTime<Utc>,
+) -> sqlx::Result<Access> {
+    let mut tx = pool.begin().await?;
+    let session: Option<(Vec<Uuid>, Uuid)> = sqlx::query_as(
+        "SELECT account_ids, business_connection_id FROM session
+          WHERE id_hash = sha256($1) AND expires_at > $2",
+    )
+    .bind(id.to_string().as_bytes())
+    .bind(now)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some((accounts, connection)) = session else {
+        return Ok(Access::NoSession);
+    };
+    if !accounts.contains(&account_id) {
+        return Ok(Access::NotGranted);
+    }
+    crate::account::scope(&mut tx, account_id).await?;
+    let granted: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM channel_account
+          WHERE account_id = $1 AND business_connection_id = $2
+          FOR SHARE",
+    )
+    .bind(account_id)
+    .bind(connection)
+    .fetch_optional(&mut *tx)
+    .await?;
+    Ok(match granted {
+        Some(_) => Access::Granted(tx),
+        None => Access::NotGranted,
+    })
 }
