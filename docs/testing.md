@@ -66,7 +66,12 @@ Cheat sheet:
 | Meta answers | `app.graph.respond(..)`, `app.graph.fail(.., graph_error(code, subcode))`; unscripted calls answer `{}` |
 | Meta calls made | `app.graph.calls()`, `app.graph.calls_to(method, path)` |
 | Data setup | `app.seed_instagram_account(ig_id)`, `app.disconnect_account(id)` |
-| Payloads | `fixtures::comment(..)`, `fixtures::delivery(..)` (synthetic ids only) |
+| Signed-in owner | `app.sign_in_account(business, ig_id)` → `(cookie, account_id)`; `app.send_json(method, uri, &cookie, &body)` |
+| Payloads | `fixtures::comment(..)`, `fixtures::delivery(..)`, `fixtures::Comment::new(id, text).on(media).by(author).reply_to(parent).delivery(ig)` (synthetic ids only) |
+
+`TestApp::new` seeds the shipped templates like the api does at startup.
+`crates/test-support/tests/quick_automation.rs` shows the whole Quick
+Automation journey (create, save, Activate, comment, private reply).
 
 Grow the harness instead of reaching around it: add fixtures to
 `fixtures.rs` and setup helpers to `TestApp` as new tickets need them.

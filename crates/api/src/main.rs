@@ -22,6 +22,9 @@ async fn main() -> Result<()> {
     dmchat_db::migrate(&pool)
         .await
         .context("running migrations")?;
+    dmchat_api::seed_templates(&pool)
+        .await
+        .context("seeding templates")?;
 
     let app = dmchat_api::router(AppState {
         pool,

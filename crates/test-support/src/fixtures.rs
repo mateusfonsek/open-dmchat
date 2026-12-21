@@ -13,19 +13,73 @@ pub fn comment(ig_account_id: &str, comment_id: &str, text: &str) -> Value {
     delivery(vec![comment_entry(ig_account_id, comment_id, text)])
 }
 
+/// Post the default fixtures comment on.
+pub const MEDIA_ID: &str = "8000000000000001";
+/// Author (IGSID) of the default fixtures.
+pub const CONTACT_ID: &str = "9000000000000001";
+
 /// The `entry[]` item of a comment, for building batched deliveries.
 pub fn comment_entry(ig_account_id: &str, comment_id: &str, text: &str) -> Value {
-    json!({
-        "id": ig_account_id,
-        "time": 1_893_456_000,
-        "changes": [{
-            "field": "comments",
-            "value": {
-                "id": comment_id,
-                "text": text,
-                "from": { "id": "9000000000000001", "username": "contact_one" },
-                "media": { "id": "8000000000000001", "media_product_type": "FEED" }
-            }
-        }]
-    })
+    Comment::new(comment_id, text).entry(ig_account_id)
+}
+
+/// A comment with every field adjustable.
+#[derive(Debug, Clone)]
+pub struct Comment {
+    pub id: String,
+    pub text: String,
+    pub media_id: String,
+    pub from_id: String,
+    pub parent_id: Option<String>,
+}
+
+impl Comment {
+    /// A root comment by [`CONTACT_ID`] on [`MEDIA_ID`].
+    pub fn new(comment_id: &str, text: &str) -> Self {
+        Self {
+            id: comment_id.into(),
+            text: text.into(),
+            media_id: MEDIA_ID.into(),
+            from_id: CONTACT_ID.into(),
+            parent_id: None,
+        }
+    }
+
+    pub fn on(mut self, media_id: &str) -> Self {
+        self.media_id = media_id.into();
+        self
+    }
+
+    pub fn by(mut self, from_id: &str) -> Self {
+        self.from_id = from_id.into();
+        self
+    }
+
+    /// A reply inside the thread of `parent_id`.
+    pub fn reply_to(mut self, parent_id: &str) -> Self {
+        self.parent_id = Some(parent_id.into());
+        self
+    }
+
+    pub fn entry(&self, ig_account_id: &str) -> Value {
+        let mut value = json!({
+            "id": self.id,
+            "text": self.text,
+            "from": { "id": self.from_id, "username": format!("contact_{}", self.from_id) },
+            "media": { "id": self.media_id, "media_product_type": "FEED" }
+        });
+        if let Some(parent) = &self.parent_id {
+            value["parent_id"] = json!(parent);
+        }
+        json!({
+            "id": ig_account_id,
+            "time": 1_893_456_000,
+            "changes": [{ "field": "comments", "value": value }]
+        })
+    }
+
+    /// A whole delivery holding this comment.
+    pub fn delivery(&self, ig_account_id: &str) -> Value {
+        delivery(vec![self.entry(ig_account_id)])
+    }
 }

@@ -5,7 +5,12 @@
 //! this crate that are not scoped to an Account are system code and say so.
 
 pub mod account;
+pub mod automation;
+pub mod contact;
+pub mod inbound;
 pub mod raw_event;
+pub mod run;
+pub mod template;
 
 use sqlx::postgres::{PgPool, PgPoolOptions};
 

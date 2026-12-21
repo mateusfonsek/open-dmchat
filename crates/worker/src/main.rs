@@ -28,6 +28,7 @@ async fn main() -> Result<()> {
         pool,
         clock: Arc::new(SystemClock),
         graph: Arc::new(HttpGraphApi::default()),
+        token_key: config.token_key.clone(),
     };
     tracing::info!("worker started");
     dmchat_worker::run(ctx, config.poll_interval, shutdown_signal()).await

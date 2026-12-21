@@ -113,3 +113,43 @@ pub async fn summary(pool: &PgPool, id: Uuid) -> sqlx::Result<Summary> {
     tx.commit().await?;
     Ok(row)
 }
+
+/// What a Graph call on behalf of an Account needs.
+pub struct Credentials {
+    pub channel_account_id: Uuid,
+    /// The Instagram account id.
+    pub external_id: String,
+    /// Client business id: the token's encryption context.
+    pub business: String,
+    pub encrypted_token: Vec<u8>,
+    /// The Account is disconnected or its Business connection is broken.
+    pub disconnected: bool,
+}
+
+/// The Account's channel account and its Business connection token. Run
+/// inside the Account's scope.
+pub async fn credentials(
+    conn: &mut PgConnection,
+    account_id: Uuid,
+) -> sqlx::Result<Option<Credentials>> {
+    let row: Option<(Uuid, String, String, Vec<u8>, bool)> = sqlx::query_as(
+        "SELECT c.id, c.external_id, b.client_business_id, b.encrypted_token,
+                a.status = 'disconnected' OR b.status = 'broken'
+           FROM channel_account c
+           JOIN account a ON a.id = c.account_id
+           JOIN business_connection b ON b.id = c.business_connection_id
+          WHERE c.account_id = $1",
+    )
+    .bind(account_id)
+    .fetch_optional(conn)
+    .await?;
+    Ok(row.map(
+        |(channel_account_id, external_id, business, encrypted_token, disconnected)| Credentials {
+            channel_account_id,
+            external_id,
+            business,
+            encrypted_token,
+            disconnected,
+        },
+    ))
+}

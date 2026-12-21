@@ -4,16 +4,25 @@
 //! unknown Instagram accounts or disconnected Accounts are dropped: they are
 //! kept in `raw_event` for debugging and never processed further. A delivery
 //! with no routable entry is marked `dropped`.
+//!
+//! Each event of a routed entry is then recorded for its Account: comments by
+//! the Instagram account itself are ignored (or automations would loop on
+//! their own public replies), the author becomes a contact, the comment is
+//! stored once per comment id (duplicate deliveries stop here) and a
+//! `process_comment` job is queued on the contact's partition.
 
 use anyhow::{Context, Result};
 use dmchat_channel_instagram::webhook;
-use dmchat_channel_sdk::ChannelKind;
+use dmchat_channel_sdk::{ChannelEvent, ChannelKind, CommentCreated, WebhookEntry};
 use dmchat_db::{
-    account::{self, AccountStatus},
+    account::{self, AccountStatus, ChannelAccountRoute},
+    contact,
+    inbound::{self, NewComment},
     raw_event::{self, RawEventStatus},
 };
-use dmchat_jobs::Job;
-use sqlx::PgConnection;
+use dmchat_jobs::{Job, NewJob, contact_partition_key, kind};
+use serde_json::json;
+use sqlx::{Connection, PgConnection};
 
 use crate::{Outcome, WorkerContext};
 
@@ -60,9 +69,8 @@ pub async fn handle(ctx: &WorkerContext, conn: &mut PgConnection, job: &Job) -> 
         .await?;
         match route {
             Some(route) if route.account_status == AccountStatus::Active => {
-                // Parsing into normalised events and routing them to
-                // automations is added by the tickets that handle each event.
                 tracing::debug!(raw_event_id, account_id = %route.account_id, "entry routed");
+                record_events(ctx, conn, &route, entry).await?;
                 routed += 1;
             }
             Some(route) => {
@@ -84,4 +92,89 @@ pub async fn handle(ctx: &WorkerContext, conn: &mut PgConnection, job: &Job) -> 
     };
     raw_event::mark(&mut *conn, raw_event_id, status, ctx.clock.now()).await?;
     Ok(Outcome::Done)
+}
+
+/// Records the entry's events inside the Account's scope, then restores the
+/// caller's scope so the system job can still complete its own claim.
+async fn record_events(
+    ctx: &WorkerContext,
+    conn: &mut PgConnection,
+    route: &ChannelAccountRoute,
+    entry: &WebhookEntry,
+) -> Result<()> {
+    let previous: String =
+        sqlx::query_scalar("SELECT coalesce(current_setting('app.account_id', true), '')")
+            .fetch_one(&mut *conn)
+            .await?;
+    let mut scoped = conn.begin().await?;
+    account::scope(&mut scoped, route.account_id).await?;
+    for event in webhook::events(entry) {
+        match event {
+            Ok(ChannelEvent::CommentCreated(comment)) => {
+                if comment.from_id == entry.channel_account_id {
+                    tracing::debug!(account_id = %route.account_id, "ignoring the account's own comment");
+                    continue;
+                }
+                record_comment(ctx, &mut scoped, route, &comment).await?;
+            }
+            Err(error) => {
+                tracing::warn!(account_id = %route.account_id, %error, "skipping a malformed event");
+            }
+        }
+    }
+    sqlx::query("SELECT set_config('app.account_id', $1, true)")
+        .bind(previous)
+        .execute(&mut *scoped)
+        .await?;
+    scoped.commit().await?;
+    Ok(())
+}
+
+async fn record_comment(
+    ctx: &WorkerContext,
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    route: &ChannelAccountRoute,
+    comment: &CommentCreated,
+) -> Result<()> {
+    let now = ctx.clock.now();
+    let contact_id = contact::upsert_from_inbound(
+        tx,
+        route.account_id,
+        route.channel_account_id,
+        &comment.from_id,
+        comment.from_username.as_deref(),
+        now,
+    )
+    .await?;
+    let recorded = inbound::insert_comment(
+        tx,
+        route.account_id,
+        NewComment {
+            channel_account_id: route.channel_account_id,
+            contact_id,
+            comment_id: &comment.comment_id,
+            media_id: &comment.media_id,
+            parent_id: comment.parent_id.as_deref(),
+            text: &comment.text,
+        },
+        now,
+    )
+    .await?;
+    let Some(comment_event_id) = recorded else {
+        tracing::debug!(account_id = %route.account_id, "duplicate comment delivery");
+        return Ok(());
+    };
+    dmchat_jobs::enqueue(
+        tx,
+        NewJob::system(
+            kind::PROCESS_COMMENT,
+            json!({ "comment_event_id": comment_event_id }),
+            now,
+        )
+        .account(route.account_id)
+        .partition(contact_partition_key(route.account_id, contact_id)),
+        now,
+    )
+    .await?;
+    Ok(())
 }

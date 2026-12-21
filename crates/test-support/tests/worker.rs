@@ -70,7 +70,10 @@ async fn system_claim_survives_enqueue_and_worker_finishes_account_job(pool: PgP
     dmchat_jobs::complete(&mut *tx, &parent, now).await.unwrap();
     tx.commit().await.unwrap();
     let handled = app.drain_jobs().await;
-    assert_eq!(handled.len(), 1);
+    // The delivery, then the comment it recorded for the Account.
+    assert_eq!(handled.len(), 2);
+    assert_eq!(handled[1].job.kind, kind::PROCESS_COMMENT);
+    assert_eq!(handled[1].result, Ok(dmchat_worker::Outcome::Done));
     assert_eq!(handled[0].job.id, child_id);
     assert_eq!(handled[0].job.account_id, Some(id));
     assert_eq!(handled[0].result, Ok(dmchat_worker::Outcome::Done));

@@ -16,14 +16,19 @@ anyhow.workspace = true
 chrono.workspace = true
 dmchat-channel-instagram.workspace = true
 dmchat-channel-sdk.workspace = true
+dmchat-content.workspace = true
+dmchat-core.workspace = true
+dmchat-flow-engine.workspace = true
 dmchat-db.workspace = true
 dmchat-jobs.workspace = true
 dotenvy.workspace = true
+hex.workspace = true
 serde_json.workspace = true
 sqlx.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+uuid.workspace = true
 
 [lints]
 workspace = true

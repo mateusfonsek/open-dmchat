@@ -374,7 +374,10 @@ dependencies = [
  "chrono",
  "dmchat-channel-instagram",
  "dmchat-channel-sdk",
+ "dmchat-content",
+ "dmchat-core",
  "dmchat-db",
+ "dmchat-flow-engine",
  "dmchat-jobs",
  "dotenvy",
  "hex",
@@ -398,6 +401,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "dmchat-channel-sdk",
+ "dmchat-content",
  "hex",
  "hmac",
  "reqwest",
@@ -500,14 +504,19 @@ dependencies = [
  "chrono",
  "dmchat-channel-instagram",
  "dmchat-channel-sdk",
+ "dmchat-content",
+ "dmchat-core",
  "dmchat-db",
+ "dmchat-flow-engine",
  "dmchat-jobs",
  "dotenvy",
+ "hex",
  "serde_json",
  "sqlx",
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "uuid",
 ]
 
 [[package]]

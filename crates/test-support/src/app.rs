@@ -92,7 +92,11 @@ impl TestApp {
             pool: pool.clone(),
             clock: Arc::new(clock.clone()),
             graph: Arc::new(graph.clone()),
+            token_key: dmchat_db::token::TokenKey::new([42; 32]),
         };
+        dmchat_api::seed_templates(&pool)
+            .await
+            .expect("seed templates");
         dmchat_worker::schedule_system_jobs(&worker)
             .await
             .expect("schedule system jobs");
@@ -145,6 +149,47 @@ impl TestApp {
                 .unwrap(),
         )
         .await
+    }
+
+    /// Sends `body` as JSON with the session `cookie`.
+    pub async fn send_json(
+        &self,
+        method: &str,
+        uri: &str,
+        cookie: &str,
+        body: &Value,
+    ) -> TestResponse {
+        self.request(
+            Request::builder()
+                .method(method)
+                .uri(uri)
+                .header("cookie", cookie)
+                .header("content-type", "application/json")
+                .body(Body::from(serde_json::to_vec(body).unwrap()))
+                .unwrap(),
+        )
+        .await
+    }
+
+    /// Signs in with one Instagram account and returns the session cookie
+    /// and the Account id.
+    pub async fn sign_in_account(&self, business: &str, ig_account_id: &str) -> (String, Uuid) {
+        let cookie = self.sign_in(business, &[ig_account_id]).await;
+        let accounts = self
+            .with_cookie("GET", "/api/accounts", &cookie)
+            .await
+            .json();
+        let id = accounts
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["username"] == format!("sample_{ig_account_id}"))
+            .expect("signed-in Account")["id"]
+            .as_str()
+            .unwrap()
+            .parse()
+            .unwrap();
+        (cookie, id)
     }
 
     pub async fn start_sign_in(&self) -> (String, String) {
