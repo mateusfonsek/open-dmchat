@@ -94,6 +94,12 @@ impl ApiConfig {
     }
 }
 
+/// `MIGRATION_DATABASE_URL`: the migrator role, owner of the schema. Only
+/// the `migrate` command reads it.
+pub fn migration_database_url() -> Result<Secret> {
+    required("MIGRATION_DATABASE_URL").map(Secret::new)
+}
+
 fn required(name: &str) -> Result<String> {
     optional(name).with_context(|| format!("environment variable {name} is required"))
 }

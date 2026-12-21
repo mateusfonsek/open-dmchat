@@ -1193,22 +1193,6 @@ async fn tenant_rows_cannot_reference_another_accounts_channel_account(pool: PgP
     let mut tx = dmchat_db::account::begin(&app.pool, a.account_id)
         .await
         .unwrap();
-    let bypass: bool = sqlx::query_scalar(
-        "SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname=current_user",
-    )
-    .fetch_one(&mut *tx)
-    .await
-    .unwrap();
-    if bypass {
-        // Exercise the policies when a local runner uses an administrator.
-        let role = format!("test_{}", Uuid::new_v4().simple());
-        sqlx::raw_sql(&format!(
-            "CREATE ROLE {role}; GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO {role}; SET LOCAL ROLE {role}"
-        ))
-        .execute(&mut *tx)
-        .await
-        .unwrap();
-    }
     let contact = Uuid::new_v4();
     sqlx::query("INSERT INTO contact (id, account_id, created_at) VALUES ($1, $2, now())")
         .bind(contact)
@@ -1561,13 +1545,13 @@ async fn losing_the_send_result_never_repeats_the_graph_call(pool: PgPool) {
         CREATE TRIGGER lose_result BEFORE UPDATE ON outbound_message
         FOR EACH ROW WHEN (NEW.status = 'sent') EXECUTE FUNCTION lose_result()",
     )
-    .execute(&app.pool)
+    .execute(&app.migrator)
     .await
     .unwrap();
     comment(&app, IG, Comment::new("crash", "link")).await;
     assert_eq!(sends(&app, IG).len(), 1);
     sqlx::query("DROP TRIGGER lose_result ON outbound_message")
-        .execute(&app.pool)
+        .execute(&app.migrator)
         .await
         .unwrap();
     app.advance(Duration::minutes(6));
@@ -1748,7 +1732,7 @@ async fn a_database_error_before_the_request_retries_and_never_stays_sending(poo
     live_automation(&app, &a, json!({})).await;
     // Reading the credentials fails after the reservation was committed.
     sqlx::query("ALTER TABLE business_connection RENAME COLUMN encrypted_token TO hidden")
-        .execute(&app.pool)
+        .execute(&app.migrator)
         .await
         .unwrap();
     comment(&app, IG, Comment::new("broken", "link")).await;
@@ -1764,7 +1748,7 @@ async fn a_database_error_before_the_request_retries_and_never_stays_sending(poo
     assert!(sends(&app, IG).is_empty());
 
     sqlx::query("ALTER TABLE business_connection RENAME COLUMN hidden TO encrypted_token")
-        .execute(&app.pool)
+        .execute(&app.migrator)
         .await
         .unwrap();
     app.advance(Duration::seconds(5));
@@ -1781,7 +1765,7 @@ async fn a_missing_channel_account_fails_the_message_instead_of_waiting(pool: Pg
     // Paced behind the first send, so still queued below.
     comment(&app, IG, Comment::new("orphan", "link").by("different")).await;
     assert_eq!(delivery(&app, &a, "orphan").await.0, "pending");
-    let mut tx = app.pool.begin().await.unwrap();
+    let mut tx = app.migrator.begin().await.unwrap();
     sqlx::raw_sql(
         "SET LOCAL app.identity_system = 'on';
          DO $$ DECLARE c text; BEGIN

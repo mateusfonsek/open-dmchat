@@ -15,3 +15,6 @@ an operational burden for little extra isolation once RLS is in place.
 
 - Integration tests must prove that Account A cannot read or affect Account B.
 - Tokens are encrypted at rest with an instance key and never sent to the browser.
+- The api and worker connect as a runtime role that owns nothing and has only
+  row privileges, so it cannot switch RLS off; a separate migrator role owns the
+  schema and runs migrations.

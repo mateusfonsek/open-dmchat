@@ -27,6 +27,7 @@ fn job(run_at: DateTime<Utc>) -> NewJob {
 
 #[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
 async fn claims_ready_jobs_oldest_first_and_not_future_ones(pool: PgPool) {
+    let pool = dmchat_db::testing::runtime_pool(&pool).await;
     let later = add(&pool, job(t0() + Duration::seconds(30))).await;
     let first = add(&pool, job(t0())).await;
     let second = add(&pool, job(t0())).await;
@@ -46,6 +47,7 @@ async fn claims_ready_jobs_oldest_first_and_not_future_ones(pool: PgPool) {
 
 #[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
 async fn concurrent_claimers_skip_locked_rows(pool: PgPool) {
+    let pool = dmchat_db::testing::runtime_pool(&pool).await;
     let first = add(&pool, job(t0())).await;
     let second = add(&pool, job(t0())).await;
 
@@ -63,6 +65,7 @@ async fn concurrent_claimers_skip_locked_rows(pool: PgPool) {
 
 #[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
 async fn a_claimed_job_is_leased_until_it_expires(pool: PgPool) {
+    let pool = dmchat_db::testing::runtime_pool(&pool).await;
     let id = add(&pool, job(t0())).await;
     claim(&pool, t0(), LEASE).await.unwrap().unwrap();
 
@@ -79,6 +82,7 @@ async fn a_claimed_job_is_leased_until_it_expires(pool: PgPool) {
 
 #[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
 async fn completed_jobs_are_not_claimed_again(pool: PgPool) {
+    let pool = dmchat_db::testing::runtime_pool(&pool).await;
     let id = add(&pool, job(t0())).await;
     let claimed = claim(&pool, t0(), LEASE).await.unwrap().unwrap();
     complete(&pool, &claimed, t0()).await.unwrap();
@@ -97,6 +101,7 @@ async fn completed_jobs_are_not_claimed_again(pool: PgPool) {
 
 #[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
 async fn failures_retry_with_exponential_backoff_then_fail(pool: PgPool) {
+    let pool = dmchat_db::testing::runtime_pool(&pool).await;
     let id = add(&pool, job(t0())).await;
     let mut now = t0();
 
@@ -135,6 +140,7 @@ async fn failures_retry_with_exponential_backoff_then_fail(pool: PgPool) {
 
 #[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
 async fn reschedule_does_not_consume_an_attempt(pool: PgPool) {
+    let pool = dmchat_db::testing::runtime_pool(&pool).await;
     let id = add(&pool, job(t0())).await;
     let claimed = claim(&pool, t0(), LEASE).await.unwrap().unwrap();
     reschedule(&pool, &claimed, t0() + Duration::seconds(5), t0())
@@ -154,6 +160,7 @@ async fn reschedule_does_not_consume_an_attempt(pool: PgPool) {
 
 #[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
 async fn a_partition_runs_one_job_at_a_time_in_order(pool: PgPool) {
+    let pool = dmchat_db::testing::runtime_pool(&pool).await;
     let a1 = add(&pool, job(t0()).partition("contact:a")).await;
     let a2 = add(&pool, job(t0()).partition("contact:a")).await;
     let b1 = add(&pool, job(t0()).partition("contact:b")).await;
@@ -192,6 +199,7 @@ async fn a_partition_runs_one_job_at_a_time_in_order(pool: PgPool) {
 
 #[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
 async fn the_partition_lock_is_held_until_the_transaction_ends(pool: PgPool) {
+    let pool = dmchat_db::testing::runtime_pool(&pool).await;
     let key = dmchat_jobs::contact_partition_key(uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
     let mut holder = pool.begin().await.unwrap();
     let mut other = pool.begin().await.unwrap();
@@ -224,6 +232,7 @@ async fn the_partition_lock_is_held_until_the_transaction_ends(pool: PgPool) {
 
 #[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
 async fn a_stale_claimant_cannot_overwrite_a_newer_result(pool: PgPool) {
+    let pool = dmchat_db::testing::runtime_pool(&pool).await;
     let id = add(&pool, job(t0())).await;
     let stale = claim(&pool, t0(), LEASE).await.unwrap().unwrap();
     // Worker A stalls past its lease; worker B takes over and finishes.
@@ -256,6 +265,7 @@ async fn a_stale_claimant_cannot_overwrite_a_newer_result(pool: PgPool) {
 
 #[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
 async fn a_stale_claimant_cannot_touch_a_job_still_running_under_a_new_claim(pool: PgPool) {
+    let pool = dmchat_db::testing::runtime_pool(&pool).await;
     add(&pool, job(t0())).await;
     let stale = claim(&pool, t0(), LEASE).await.unwrap().unwrap();
     let later = t0() + LEASE + Duration::seconds(1);
@@ -270,6 +280,7 @@ async fn a_stale_claimant_cannot_touch_a_job_still_running_under_a_new_claim(poo
 
 #[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
 async fn a_successful_periodic_run_resets_the_retry_budget(pool: PgPool) {
+    let pool = dmchat_db::testing::runtime_pool(&pool).await;
     let id = add(&pool, job(t0())).await;
     let mut now = t0();
     // Many more failures than MAX_ATTEMPTS over time, each followed by a
@@ -294,6 +305,7 @@ async fn a_successful_periodic_run_resets_the_retry_budget(pool: PgPool) {
 
 #[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
 async fn concurrent_enqueues_of_a_partition_keep_commit_order(pool: PgPool) {
+    let pool = dmchat_db::testing::runtime_pool(&pool).await;
     // Transaction 1 enqueues for the partition but has not committed yet.
     let mut first = pool.begin().await.unwrap();
     let first_id = enqueue(&mut first, job(t0()).partition("contact:a"), t0())

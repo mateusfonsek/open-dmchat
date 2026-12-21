@@ -64,7 +64,7 @@ async fn break_purge(app: &TestApp, broken: bool) {
     } else {
         "ALTER TABLE raw_event_hidden RENAME TO raw_event"
     };
-    sqlx::query(sql).execute(&app.pool).await.unwrap();
+    sqlx::query(sql).execute(&app.migrator).await.unwrap();
 }
 
 async fn purge_jobs(app: &TestApp, status: &str) -> i64 {

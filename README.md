@@ -36,7 +36,8 @@ Requirements: stable Rust, Docker and Node.js 24.
 ```sh
 cp .env.example .env          # fill in Meta values and TOKEN_ENCRYPTION_KEY
 docker compose up -d          # Postgres on localhost:5432
-cargo run --bin api           # HTTP API on :8080 (runs migrations on start)
+cargo run --bin migrate       # apply migrations as the migrator role
+cargo run --bin api           # HTTP API on :8080
 cargo run --bin worker        # background jobs
 cd web && npm ci && npm run dev # UI and /api proxy on :5173
 ```
@@ -45,26 +46,51 @@ For public HTTPS callbacks and secure cookies, follow the
 [local tunnel guide](docs/self-hosting.md#local-development-with-any-https-tunnel).
 Use `openssl rand -hex 32` to generate `TOKEN_ENCRYPTION_KEY` once.
 
-Run API and worker as a database owner without superuser or BYPASSRLS.
-Compose creates this role on a fresh volume. For a volume from before sign-in,
-run the following once before switching DATABASE_URL to the example value.
-This transfers the existing development tables and sequences to the new role.
+Migrations run as `dmchat_migrator`, which owns the schema
+(`MIGRATION_DATABASE_URL`). API and worker connect as `dmchat_app`
+(`DATABASE_URL`), which can only read and write rows, and refuse to start
+before `migrate` has applied every migration. Compose creates both roles on a
+fresh volume. An older volume has the tables owned by `dmchat_app` (created
+after sign-in) or by `dmchat` (created before it, without `dmchat_app`). For
+either, run the following once, then set `DATABASE_URL` and
+`MIGRATION_DATABASE_URL` in `.env` as in `.env.example` and run
+`cargo run --bin migrate`:
 
 ```sh
-docker compose exec -T postgres psql -U dmchat -d dmchat < scripts/dev-role.sql
-for table in _sqlx_migrations account channel_account raw_event job; do
-  docker compose exec postgres psql -U dmchat -d dmchat -c "ALTER TABLE IF EXISTS $table OWNER TO dmchat_app"
-done
+docker compose exec -T postgres psql -U dmchat -d dmchat -v ON_ERROR_STOP=1 <<'SQL'
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'dmchat_migrator') THEN
+    CREATE ROLE dmchat_migrator LOGIN CREATEDB CREATEROLE PASSWORD 'dmchat';
+  END IF;
+  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'dmchat_app') THEN
+    CREATE ROLE dmchat_app LOGIN PASSWORD 'dmchat';
+  END IF;
+END $$;
+ALTER ROLE dmchat_app NOCREATEDB;
+ALTER DATABASE dmchat OWNER TO dmchat_migrator;
+REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+-- Tables (with their indexes and sequences) and functions of the application.
+DO $$ DECLARE object text; BEGIN
+  FOR object IN SELECT 'TABLE ' || oid::regclass FROM pg_class
+                WHERE relnamespace = 'public'::regnamespace AND relkind IN ('r', 'p')
+                UNION ALL
+                SELECT 'FUNCTION ' || oid::regprocedure FROM pg_proc
+                WHERE pronamespace = 'public'::regnamespace LOOP
+    EXECUTE format('ALTER %s OWNER TO dmchat_migrator', object);
+  END LOOP;
+END $$;
+SQL
 ```
 
 ### Tests
 
-The tests need a Postgres reachable through `DATABASE_URL`; each test gets its
-own throwaway database.
+The tests need a Postgres reachable through `DATABASE_URL` as the migrator
+role: each test gets its own throwaway database, migrated by the migrator, and
+runs the API and worker as the runtime role.
 
 ```sh
 docker compose up -d
-export DATABASE_URL=postgres://dmchat_app:dmchat@localhost:5432/dmchat
+export DATABASE_URL=postgres://dmchat_migrator:dmchat@localhost:5432/dmchat
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace

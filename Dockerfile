@@ -20,11 +20,11 @@ ARG TARGETARCH
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,id=dmchat-target-${TARGETARCH},target=/src/target,sharing=locked \
     find crates templates -type f -exec touch {} + && \
-    cargo build --release --locked --bin api --bin worker && \
-    install -s target/release/api target/release/worker /usr/local/bin/
+    cargo build --release --locked --bin api --bin worker --bin migrate && \
+    install -s target/release/api target/release/worker target/release/migrate /usr/local/bin/
 
 FROM debian:bookworm-20261218-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
-COPY --from=build /usr/local/bin/api /usr/local/bin/worker /usr/local/bin/
+COPY --from=build /usr/local/bin/api /usr/local/bin/worker /usr/local/bin/migrate /usr/local/bin/
 COPY --from=web /web/dist /web/dist
 USER 65532:65532
 CMD ["api"]

@@ -27,14 +27,16 @@ jobs:
           --health-timeout 5s
           --health-retries 15
     env:
-      DATABASE_URL: postgres://dmchat_app:dmchat@localhost:5432/dmchat
+      # sqlx creates and migrates each test database as the migrator role; the
+      # harness then connects as the runtime role, like api and worker.
+      DATABASE_URL: postgres://dmchat_migrator:dmchat@localhost:5432/dmchat
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
-      - name: Create a test role subject to RLS
+      - name: Create the migrator and runtime roles
         run: psql postgres://dmchat:dmchat@localhost:5432/dmchat -v ON_ERROR_STOP=1 -f scripts/dev-role.sql
       - name: Format
         run: cargo fmt --all --check

@@ -23,7 +23,11 @@ const MAX_DRAIN_ITERATIONS: usize = 1_000;
 
 /// The API router and the worker over one fresh database.
 pub struct TestApp {
+    /// Pool of the runtime role, like the api and worker.
     pub pool: PgPool,
+    /// Pool of the migrator role, owner of the schema: only for tests that
+    /// inject faults by changing the schema.
+    pub migrator: PgPool,
     pub clock: FakeClock,
     pub graph: FakeGraph,
     router: Router,
@@ -66,10 +70,14 @@ pub struct SeededAccount {
 }
 
 impl TestApp {
-    /// Builds the app over `pool`, a migrated database (use
-    /// `#[sqlx::test(migrator = "dmchat_db::MIGRATOR")]`), and schedules the
-    /// periodic system jobs like the worker does at startup.
+    /// Builds the app over the database of `pool`, migrated by the migrator
+    /// role (use `#[sqlx::test(migrator = "dmchat_db::MIGRATOR")]`), and
+    /// schedules the periodic system jobs like the worker does at startup.
+    /// The API, the worker and [`TestApp::pool`] connect as the runtime role,
+    /// as in production.
     pub async fn new(pool: PgPool) -> Self {
+        let migrator = pool;
+        let pool = dmchat_db::testing::runtime_pool(&migrator).await;
         let clock = FakeClock::new();
         let graph = FakeGraph::new();
         let router = dmchat_api::router(AppState {
@@ -105,6 +113,7 @@ impl TestApp {
             .expect("schedule system jobs");
         Self {
             pool,
+            migrator,
             clock,
             graph,
             router,

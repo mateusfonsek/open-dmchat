@@ -1,4 +1,6 @@
 # Local development database. Run with: docker compose up -d
+# scripts/dev-role.sql creates the migrator role (owner of the schema, used by
+# `cargo run --bin migrate` and the tests) and the runtime role of api and worker.
 services:
   postgres:
     image: postgres:17

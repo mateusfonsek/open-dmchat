@@ -11,6 +11,10 @@ publish.workspace = true
 name = "api"
 path = "src/main.rs"
 
+[[bin]]
+name = "migrate"
+path = "src/bin/migrate.rs"
+
 [dependencies]
 chrono.workspace = true
 hex.workspace = true
