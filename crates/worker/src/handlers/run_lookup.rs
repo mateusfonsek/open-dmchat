@@ -12,10 +12,12 @@
 //!    cooldowns are shared with sends), then commits;
 //! 2. [`call`]: `GET /<IGSID>?fields=is_user_follow_business`, live, never
 //!    cached, with nothing locked;
-//! 3. [`complete`], in a new short transaction: records a throttle as a
-//!    cooldown, takes the contact's lock, and resumes the run only if its
-//!    automation is active and its `wait_seq` still matches; a stale result
-//!    is dropped.
+//! 3. [`complete`], in a new short transaction: drops the answer and asks
+//!    again if a sign-in replaced the grant the call used (same channel
+//!    account, business and token ciphertext, which every sign-in rewrites);
+//!    otherwise records a throttle as a cooldown, takes the contact's lock,
+//!    and resumes the run only if its automation is active and its
+//!    `wait_seq` still matches; a stale result is dropped.
 //!
 //! Code 230 (no consent yet) means "unknown" (ADR-0007). Throttling and
 //! temporary failures retry the job, then fail the run; a token error breaks
@@ -163,7 +165,30 @@ pub async fn complete(
     call: Call,
     answer: Result<Option<bool>, GraphError>,
 ) -> Result<Outcome> {
-    let (account_id, _) = payload(job)?;
+    let (account_id, payload) = payload(job)?;
+    // A refused token invalidates only the grant the call used (guarded by
+    // its ciphertext). Done before the channel account is locked below:
+    // sign-in takes the Business connection, then the channel account.
+    if let Err(GraphError::Api {
+        http_status,
+        code,
+        subcode,
+        ..
+    }) = &answer
+        && send::rejection(*http_status, *code, *subcode) == Rejection::BrokenConnection
+    {
+        account::break_connection(conn, account_id, &call.credentials).await?;
+    }
+    // The answer only counts if the grant that asked is still the Instagram
+    // account's (ADR-0001): after a sign-in replaced it, an old "yes" or an
+    // old token error says nothing about the new grant. Ask again with it.
+    // `credentials` keeps the channel account locked until commit, so a
+    // sign-in cannot replace the grant before the answer is applied.
+    let current = account::credentials(conn, account_id).await?;
+    if !current.is_some_and(|c| same_grant(&c, &call.credentials)) {
+        tracing::info!(%account_id, run_id = %payload.run_id, "grant replaced during the lookup: asking again");
+        return Ok(Outcome::Postpone(ctx.clock.now()));
+    }
     let answer = match answer {
         Ok(Some(true)) => Answer::Facts(FollowStatus::Yes),
         Ok(Some(false)) => Answer::Facts(FollowStatus::No),
@@ -190,10 +215,7 @@ pub async fn complete(
                 Answer::Retry("Instagram rate limit reached")
             }
             Rejection::Temporary => Answer::Retry("Instagram temporarily unavailable"),
-            Rejection::BrokenConnection => {
-                account::break_connection(conn, account_id, &call.credentials).await?;
-                Answer::Fail(ACCESS_LOST)
-            }
+            Rejection::BrokenConnection => Answer::Fail(ACCESS_LOST),
             Rejection::Permanent(reason) => Answer::Fail(reason),
         },
     };
@@ -205,6 +227,13 @@ pub async fn complete(
         other => other,
     };
     finish(ctx, conn, job, answer).await
+}
+
+/// Whether two credentials are the same grant of the same channel account.
+fn same_grant(a: &account::Credentials, b: &account::Credentials) -> bool {
+    a.channel_account_id == b.channel_account_id
+        && a.business == b.business
+        && a.encrypted_token == b.encrypted_token
 }
 
 /// Resumes or fails the run under the contact's lock, if it still waits on

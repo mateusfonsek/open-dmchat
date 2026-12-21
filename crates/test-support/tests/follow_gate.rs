@@ -487,3 +487,61 @@ async fn a_token_error_fails_the_run_and_asks_to_sign_in_again(pool: PgPool) {
     // The Account shows the sign-in-again banner.
     assert_eq!(account["disconnected"], true, "{accounts}");
 }
+
+/// Signs the same Instagram account in through another business while the
+/// lookup's call is in flight, then lets the old grant's answer arrive.
+async fn replace_grant_during_lookup(app: &TestApp, welcome: &str) {
+    let (hold, worker) = hold_lookup(app, welcome).await;
+    app.sign_in_account("another-portfolio", IG).await;
+    hold.release();
+    worker.await.unwrap();
+    settle(app).await;
+}
+
+#[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
+async fn a_token_error_of_a_replaced_grant_asks_again_with_the_new_one(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let (owner, welcome) = gated(&app).await;
+    fails(&app, graph_error(190, None));
+    follows(&app, true);
+    replace_grant_during_lookup(&app, &welcome).await;
+    // The old grant's 190 neither failed the run nor broke the new grant.
+    assert_eq!(lookups(&app).len(), 2);
+    let sent = sends(&app);
+    assert_eq!(sent.len(), 2);
+    assert_eq!(text(&sent[1]), LINK);
+    assert_eq!(
+        tap_runs(&app, &owner).await,
+        [run("completed", &["condition", "send_message"])]
+    );
+    let accounts = app
+        .with_cookie("GET", "/api/accounts", &owner.cookie)
+        .await
+        .json();
+    assert!(
+        accounts
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|a| a["disconnected"] == false),
+        "{accounts}"
+    );
+}
+
+#[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
+async fn an_old_grants_yes_is_not_trusted_after_a_sign_in(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let (owner, welcome) = gated(&app).await;
+    follows(&app, true);
+    follows(&app, false);
+    replace_grant_during_lookup(&app, &welcome).await;
+    // The new grant was asked, and its answer decides.
+    assert_eq!(lookups(&app).len(), 2);
+    let sent = sends(&app);
+    assert_eq!(sent.len(), 2);
+    assert_eq!(text(&sent[1]), REQUEST);
+    assert_eq!(
+        tap_runs(&app, &owner).await,
+        [run("completed", &["condition", "send_message"])]
+    );
+}
