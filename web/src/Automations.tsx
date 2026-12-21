@@ -153,8 +153,16 @@ function Editor({
 	const [keywords, setKeywords] = useState(() =>
 		(automation.answers as LinkAnswers).keywords.join(", "),
 	);
+	const [toggles, setToggles] = useState(automation.toggles);
+	const [excluded, setExcluded] = useState(
+		() => answers.exclude_keywords?.join(", ") ?? "",
+	);
+	const variants = answers.public_reply_variants ?? [];
 	// Stable React keys for the button rows, which can be removed in any order.
 	const nextKey = useRef(0);
+	const [variantKeys, setVariantKeys] = useState(() =>
+		variants.map(() => nextKey.current++),
+	);
 	const [buttonKeys, setButtonKeys] = useState(() =>
 		(automation.answers as LinkAnswers).link_buttons.map(
 			() => nextKey.current++,
@@ -190,7 +198,7 @@ function Editor({
 		});
 
 	async function submit(activate: boolean) {
-		const found = validate(answers);
+		const found = validate(answers, toggles);
 		setErrors(found);
 		if (found.length) {
 			setNotice(t.fix);
@@ -202,7 +210,7 @@ function Editor({
 			let res = await fetch(uri, {
 				method: "PUT",
 				headers: { "content-type": "application/json" },
-				body: JSON.stringify({ toggles: automation.toggles, answers }),
+				body: JSON.stringify({ toggles, answers }),
 			});
 			if (res.ok && activate) {
 				const saved: Automation = await res.json();
@@ -340,6 +348,123 @@ function Editor({
 					<small id="keywords-hint">{t.keywordsHint}</small>
 					<Errors errors={errors.filter((e) => e.field === "keywords")} t={t} />
 				</div>
+				<div className="field">
+					<label className="stack" htmlFor="exclude_keywords">
+						{t.excludeKeywords}
+					</label>
+					<input
+						id="exclude_keywords"
+						aria-describedby="exclude-hint"
+						value={excluded}
+						aria-invalid={errors.some((e) => e.field === "exclude_keywords")}
+						onChange={(e) => {
+							setExcluded(e.target.value);
+							change({ exclude_keywords: parseKeywords(e.target.value) });
+						}}
+					/>
+					<small id="exclude-hint">{t.excludeHint}</small>
+					<Errors
+						errors={errors.filter((e) => e.field === "exclude_keywords")}
+						t={t}
+					/>
+				</div>
+				<div className="choices">
+					<label>
+						<input
+							type="checkbox"
+							checked={answers.include_replies ?? false}
+							onChange={(e) => change({ include_replies: e.target.checked })}
+						/>
+						{t.includeReplies}
+					</label>
+				</div>
+			</fieldset>
+
+			<fieldset disabled={busy}>
+				<legend>{t.publicActions}</legend>
+				<div className="choices">
+					{(["like_comment", "public_reply"] as const).map((name) => (
+						<label key={name}>
+							<input
+								type="checkbox"
+								checked={toggles[name] ?? false}
+								onChange={(e) => {
+									setToggles({ ...toggles, [name]: e.target.checked });
+									setNotice(undefined);
+								}}
+							/>
+							{name === "like_comment" ? t.likeComment : t.publicReply}
+						</label>
+					))}
+				</div>
+				{toggles.public_reply && (
+					<div className="field">
+						<p className="hint">{t.variantsHint}</p>
+						<Errors errors={errorsFor(errors, "public_reply_variants")} t={t} />
+						{variants.map((variant, index) => (
+							<div className="button-row reply-row" key={variantKeys[index]}>
+								<div>
+									<label className="stack">
+										<span className="label">
+											{t.variant} {index + 1}
+										</span>
+										<textarea
+											rows={2}
+											value={variant}
+											aria-invalid={
+												errorsFor(errors, "public_reply_variants", index)
+													.length > 0
+											}
+											onChange={(e) =>
+												change({
+													public_reply_variants: variants.map((v, i) =>
+														i === index ? e.target.value : v,
+													),
+												})
+											}
+										/>
+									</label>
+									<Errors
+										errors={errorsFor(errors, "public_reply_variants", index)}
+										t={t}
+									/>
+								</div>
+								<button
+									type="button"
+									disabled={variants.length <= 1}
+									aria-label={t.removeVariant}
+									title={t.removeVariant}
+									onClick={() => {
+										setVariantKeys((keys) =>
+											keys.filter((_, i) => i !== index),
+										);
+										change({
+											public_reply_variants: variants.filter(
+												(_, i) => i !== index,
+											),
+										});
+									}}
+								>
+									<Trash2 size={17} />
+								</button>
+							</div>
+						))}
+						{variants.length < LIMITS.replyVariants && (
+							<button
+								type="button"
+								className="add"
+								onClick={() => {
+									const key = nextKey.current++;
+									setVariantKeys((keys) => [...keys, key]);
+									change({ public_reply_variants: [...variants, ""] });
+								}}
+							>
+								<Plus size={17} />
+								{t.addVariant}
+							</button>
+						)}
+					</div>
+				)}
 			</fieldset>
 
 			<fieldset disabled={busy}>

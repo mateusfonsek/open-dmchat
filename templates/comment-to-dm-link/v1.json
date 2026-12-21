@@ -84,8 +84,19 @@
     }
   },
   "flow": {
-    "start": "4f6b8a0e-2d1c-4c8e-9a51-6c3e2b7d9f10",
+    "start": "ff9615a7-4360-46bf-a246-f29336a53171",
     "nodes": {
+      "ff9615a7-4360-46bf-a246-f29336a53171": {
+        "type": "like_comment",
+        "enabledWhen": "like_comment",
+        "next": "ce0d4fa2-9aa6-4f68-9954-e452c4f99251"
+      },
+      "ce0d4fa2-9aa6-4f68-9954-e452c4f99251": {
+        "type": "public_reply",
+        "enabledWhen": "public_reply",
+        "variants": { "answer": "public_reply_variants" },
+        "next": "4f6b8a0e-2d1c-4c8e-9a51-6c3e2b7d9f10"
+      },
       "4f6b8a0e-2d1c-4c8e-9a51-6c3e2b7d9f10": {
         "type": "send_message",
         "text": { "answer": "link_text" },

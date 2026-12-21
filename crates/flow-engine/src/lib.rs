@@ -11,5 +11,5 @@ pub mod flow;
 pub mod template;
 
 pub use engine::{ContactSnapshot, Effect, Input, RunState, RunStatus, Step, StepError, step};
-pub use flow::{Flow, FlowError, Node, NodeId};
+pub use flow::{Flow, FlowError, FlowOrigin, Node, NodeId};
 pub use template::{Template, render};

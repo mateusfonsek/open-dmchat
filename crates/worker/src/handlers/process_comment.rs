@@ -18,7 +18,7 @@ use dmchat_db::{
     inbound::{self, CommentEvent},
     run::{self, NewOutbound, NewRun},
 };
-use dmchat_flow_engine::{ContactSnapshot, Effect, Flow, Input, RunState, step};
+use dmchat_flow_engine::{ContactSnapshot, Effect, Flow, FlowOrigin, Input, RunState, step};
 use dmchat_jobs::{Job, NewJob, kind};
 use serde_json::json;
 use sqlx::PgConnection;
@@ -135,7 +135,11 @@ async fn start_run(
     };
     let outcome = serde_json::from_value::<Flow>(flow)
         .context("stored flow version is not a valid flow")
-        .and_then(|flow| Ok(step(&flow, &RunState::new(), &snapshot, Input::Start)?));
+        .and_then(|flow| {
+            flow.validate(FlowOrigin::Comment)
+                .map_err(|errors| anyhow::anyhow!("invalid comment flow: {errors:?}"))?;
+            Ok(step(&flow, &RunState::new(), &snapshot, Input::Start)?)
+        });
     let step = match outcome {
         Ok(step) => step,
         Err(error) => {
@@ -180,42 +184,60 @@ async fn start_run(
     }
     let mut private_reply_used = false;
     for (index, effect) in step.effects.iter().enumerate() {
-        match effect {
+        let (node, kind, comment_id, content) = match effect {
+            Effect::LikeComment { node } => {
+                (*node, "like", Some(comment.comment_id.as_str()), None)
+            }
+            Effect::PublicReply { node, variants } => {
+                let text = (ctx.choose_reply)(variants).context("public reply has no variants")?;
+                (
+                    *node,
+                    "public_reply",
+                    // Keep public replies on the root of the thread.
+                    Some(comment.parent_id.as_deref().unwrap_or(&comment.comment_id)),
+                    Some(json!({"text": text})),
+                )
+            }
             Effect::SendMessage { node, message } => {
                 let delivery =
                     messaging::next_delivery(Some(&comment.comment_id), private_reply_used);
-                let (kind, comment_id) = match &delivery {
-                    Delivery::PrivateReply { comment_id } => {
+                let (kind, comment_id) = match delivery {
+                    Delivery::PrivateReply { .. } => {
                         private_reply_used = true;
                         run::use_private_reply(conn, account_id, run_id).await?;
-                        ("private_reply", Some(comment_id.as_str()))
+                        ("private_reply", Some(comment.comment_id.as_str()))
                     }
                     Delivery::Direct => ("message", None),
                 };
-                let content = serde_json::to_value(message)?;
-                let key = format!("run:{run_id}:effect:{index}");
-                let Some(outbound_id) = run::enqueue_outbound(
-                    conn,
-                    account_id,
-                    NewOutbound {
-                        channel_account_id: comment.channel_account_id,
-                        contact_id: comment.contact_id,
-                        run_id: Some(run_id),
-                        node_id: Some(*node),
-                        kind,
-                        idempotency_key: &key,
-                        comment_id,
-                        content: Some(&content),
-                    },
-                    now,
+                (
+                    *node,
+                    kind,
+                    comment_id,
+                    Some(serde_json::to_value(message)?),
                 )
-                .await?
-                else {
-                    continue;
-                };
-                enqueue_send(conn, account_id, outbound_id, now).await?;
             }
-        }
+        };
+        let key = format!("run:{run_id}:effect:{index}");
+        let Some(outbound_id) = run::enqueue_outbound(
+            conn,
+            account_id,
+            NewOutbound {
+                channel_account_id: comment.channel_account_id,
+                contact_id: comment.contact_id,
+                run_id: Some(run_id),
+                node_id: Some(node),
+                kind,
+                idempotency_key: &key,
+                comment_id,
+                content: content.as_ref(),
+            },
+            now,
+        )
+        .await?
+        else {
+            continue;
+        };
+        enqueue_send(conn, account_id, run_id, outbound_id, now).await?;
     }
     Ok(Some(run_id))
 }
@@ -223,6 +245,7 @@ async fn start_run(
 async fn enqueue_send(
     conn: &mut PgConnection,
     account_id: Uuid,
+    run_id: Uuid,
     outbound_id: Uuid,
     now: chrono::DateTime<chrono::Utc>,
 ) -> Result<()> {
@@ -235,7 +258,9 @@ async fn enqueue_send(
             json!({ "outbound_message_id": outbound_id }),
             now,
         )
-        .account(account_id),
+        .account(account_id)
+        // Keep this run's sends in effect order across workers and retries.
+        .partition(format!("send:{run_id}")),
         now,
     )
     .await?;

@@ -41,6 +41,18 @@ export const messages = {
 		keywordsHint:
 			"Separate with commas. Whole words match, ignoring case and accents.",
 		keywordsPlaceholder: "link, guide",
+		excludeKeywords: "Exclude keywords",
+		excludeHint:
+			"Separate with commas. A comment with any of these words won’t trigger the automation.",
+		includeReplies: "Include replies in comment threads",
+		publicActions: "Before sending the DM",
+		likeComment: "Like the comment",
+		publicReply: "Reply publicly",
+		variantsHint:
+			"Write up to three replies. One is picked at random for each comment.",
+		variant: "Reply",
+		addVariant: "Add a reply",
+		removeVariant: "Remove reply",
 		sendLink: "Reply privately with the link",
 		sendLinkHint:
 			"The contact receives this message in their direct messages, with the buttons inside it.",
@@ -111,6 +123,18 @@ export const messages = {
 		keywordsHint:
 			"Separe com vírgulas. Vale a palavra inteira, sem diferenciar maiúsculas nem acentos.",
 		keywordsPlaceholder: "link, guia",
+		excludeKeywords: "Palavras-chave de exclusão",
+		excludeHint:
+			"Separe com vírgulas. Comentários com qualquer uma dessas palavras não ativam a automação.",
+		includeReplies: "Incluir respostas a comentários",
+		publicActions: "Antes de enviar a DM",
+		likeComment: "Curtir o comentário",
+		publicReply: "Responder publicamente",
+		variantsHint:
+			"Escreva até três respostas. Uma delas será sorteada para cada comentário.",
+		variant: "Resposta",
+		addVariant: "Adicionar resposta",
+		removeVariant: "Remover resposta",
 		sendLink: "Responder no privado com o link",
 		sendLinkHint:
 			"O contato recebe esta mensagem nas mensagens diretas, com os botões dentro dela.",

@@ -135,6 +135,13 @@ pub struct TemplateNode {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum TemplateNodeKind {
+    LikeComment {
+        next: Option<NodeId>,
+    },
+    PublicReply {
+        variants: Bound<Vec<String>>,
+        next: Option<NodeId>,
+    },
     SendMessage {
         text: Bound<String>,
         #[serde(default = "no_buttons")]
@@ -151,14 +158,14 @@ impl TemplateNodeKind {
     /// Where a run continues when this node is removed by a toggle.
     pub fn next(&self) -> Option<NodeId> {
         match self {
-            TemplateNodeKind::SendMessage { next, .. } => *next,
+            Self::LikeComment { next }
+            | Self::PublicReply { next, .. }
+            | Self::SendMessage { next, .. } => *next,
         }
     }
 
     fn edges(&self) -> Vec<Option<NodeId>> {
-        match self {
-            TemplateNodeKind::SendMessage { next, .. } => vec![*next],
-        }
+        vec![self.next()]
     }
 }
 
@@ -201,6 +208,17 @@ pub enum Problem {
     UnknownToggle,
     /// This toggle is on but needs another toggle that is off.
     Requires,
+}
+
+impl From<Violation> for Problem {
+    fn from(violation: Violation) -> Self {
+        match violation {
+            Violation::Empty => Problem::Required,
+            Violation::TooLong { max, unit } => Problem::TooLong { max, unit },
+            Violation::TooMany { max } => Problem::TooMany { max },
+            Violation::InvalidUrl => Problem::InvalidUrl,
+        }
+    }
 }
 
 /// A problem with one form field: an answer or a toggle, optionally one item
@@ -405,6 +423,12 @@ impl Template {
                 }
             }
             match &node.kind {
+                TemplateNodeKind::LikeComment { .. } => {}
+                TemplateNodeKind::PublicReply { variants, .. } => {
+                    if let Bound::Answer { answer } = variants {
+                        self.check_binding(answer, AnswerType::TextList, &place, &mut errors);
+                    }
+                }
                 TemplateNodeKind::SendMessage { text, buttons, .. } => {
                     if let Bound::Answer { answer } = text {
                         self.check_binding(answer, AnswerType::Text, &place, &mut errors);
@@ -544,6 +568,32 @@ pub fn render(
             continue;
         }
         let mut resolved = match &node.kind {
+            TemplateNodeKind::LikeComment { next } => Node::LikeComment { next: *next },
+            TemplateNodeKind::PublicReply { variants, next } => {
+                let variants = match variants {
+                    Bound::Literal(items) => items.clone(),
+                    Bound::Answer { answer } => {
+                        let items = match answers.get(answer) {
+                            None => Vec::new(),
+                            Some(value) => strings(value).unwrap_or_else(|| {
+                                errors.push(AnswerError::new(answer, Problem::Invalid));
+                                Vec::new()
+                            }),
+                        };
+                        check_count(template, answer, items.len(), &mut errors);
+                        for (index, text) in items.iter().enumerate() {
+                            if let Err(violation) = content::validate_instagram_public_reply(text) {
+                                errors.push(AnswerError::new(answer, violation.into()).at(index));
+                            }
+                        }
+                        items
+                    }
+                };
+                Node::PublicReply {
+                    variants,
+                    next: *next,
+                }
+            }
             TemplateNodeKind::SendMessage {
                 text,
                 buttons,
@@ -577,6 +627,21 @@ fn dedup(errors: &mut Vec<AnswerError>) {
             true
         }
     });
+}
+
+fn check_count(template: &Template, answer: &str, count: usize, errors: &mut Vec<AnswerError>) {
+    if let Some(spec) = template.answers.get(answer) {
+        if let Some(min) = spec.min_items
+            && count < min
+        {
+            errors.push(AnswerError::new(answer, Problem::TooFew { min }));
+        }
+        if let Some(max) = spec.max_items
+            && count > max
+        {
+            errors.push(AnswerError::new(answer, Problem::TooMany { max }));
+        }
+    }
 }
 
 fn resolve_message(
@@ -617,18 +682,7 @@ fn resolve_message(
                     Vec::new()
                 }
                 Some(items) => {
-                    if let Some(spec) = template.answers.get(answer) {
-                        if let Some(min) = spec.min_items
-                            && items.len() < min
-                        {
-                            errors.push(AnswerError::new(answer, Problem::TooFew { min }));
-                        }
-                        if let Some(max) = spec.max_items
-                            && items.len() > max
-                        {
-                            errors.push(AnswerError::new(answer, Problem::TooMany { max }));
-                        }
-                    }
+                    check_count(template, answer, items.len(), errors);
                     items
                         .into_iter()
                         .enumerate()
@@ -649,12 +703,7 @@ fn resolve_message(
     };
     if let Err(found) = content::validate_instagram(&step.message()) {
         for ContentError { field, violation } in found {
-            let problem = match violation {
-                Violation::Empty => Problem::Required,
-                Violation::TooLong { max, unit } => Problem::TooLong { max, unit },
-                Violation::TooMany { max } => Problem::TooMany { max },
-                Violation::InvalidUrl => Problem::InvalidUrl,
-            };
+            let problem = Problem::from(violation);
             let error = match field {
                 content::Field::Text => text_field.map(|f| AnswerError::new(f, problem)),
                 content::Field::Buttons => buttons_field.map(|f| AnswerError::new(f, problem)),
@@ -757,6 +806,7 @@ mod tests {
     fn text_of(flow: &Flow, node: &str) -> String {
         match &flow.nodes[&id(node)] {
             Node::SendMessage(m) => m.text.clone(),
+            _ => panic!("expected message"),
         }
     }
 
@@ -796,7 +846,7 @@ mod tests {
         assert_eq!(next_of(&flow, A), Some(id(B)));
         assert_eq!(next_of(&flow, B), Some(id(C)));
         assert_eq!(text_of(&flow, A), "Hi!");
-        assert_eq!(flow.validate(), Ok(()));
+        assert_eq!(flow.validate(crate::FlowOrigin::Comment), Ok(()));
     }
 
     #[test]
@@ -811,7 +861,9 @@ mod tests {
         let flow = render(&template(), &Toggles::new(), &answers()).unwrap();
         assert_eq!(flow.start, Some(id(C)));
         assert_eq!(flow.nodes.keys().collect::<Vec<_>>(), [&id(C)]);
-        let Node::SendMessage(link) = &flow.nodes[&id(C)];
+        let Node::SendMessage(link) = &flow.nodes[&id(C)] else {
+            panic!("expected link")
+        };
         assert_eq!(link.text, "Here it is");
         assert_eq!(link.buttons.len(), 1);
         assert_eq!(link.buttons[0].id, button_id(id(C), 0));
@@ -953,7 +1005,10 @@ mod tests {
         t.flow.start = Some(Uuid::nil());
         t.i18n.get_mut("pt-BR").unwrap().remove("sample.open");
         let TemplateNodeKind::SendMessage { text, .. } =
-            &mut t.flow.nodes.get_mut(&id(C)).unwrap().kind;
+            &mut t.flow.nodes.get_mut(&id(C)).unwrap().kind
+        else {
+            panic!("expected link")
+        };
         *text = Bound::Answer {
             answer: "link_buttons".into(),
         };

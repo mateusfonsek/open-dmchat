@@ -25,6 +25,10 @@ async fn main() -> Result<()> {
         .context("running migrations")?;
 
     let ctx = WorkerContext {
+        choose_reply: |variants| {
+            use rand::seq::IndexedRandom;
+            variants.choose(&mut rand::rng())
+        },
         pool,
         clock: Arc::new(SystemClock),
         graph: Arc::new(HttpGraphApi::default()),

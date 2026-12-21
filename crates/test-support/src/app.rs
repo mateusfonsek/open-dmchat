@@ -89,6 +89,7 @@ impl TestApp {
             }),
         });
         let worker = WorkerContext {
+            choose_reply: |variants| variants.last(),
             pool: pool.clone(),
             clock: Arc::new(clock.clone()),
             graph: Arc::new(graph.clone()),

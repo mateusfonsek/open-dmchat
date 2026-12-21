@@ -54,13 +54,24 @@ pub async fn handle(ctx: &WorkerContext, conn: &mut PgConnection, job: &Job) -> 
         .decrypt(&credentials.business, &credentials.encrypted_token)
         .ok()
         .context("cannot decrypt the Business connection token")?;
-    let content: Message = serde_json::from_value(message.content.clone().unwrap_or_default())
-        .context("outbound message has no valid content")?;
-    let contact_id;
-    let recipient = match (message.kind.as_str(), &message.comment_id) {
-        ("private_reply", Some(comment_id)) => Recipient::Comment(comment_id),
+    let graph = ctx.graph.as_ref();
+    let ig = &credentials.external_id;
+    let sent = match (message.kind.as_str(), message.comment_id.as_deref()) {
+        ("like", Some(id)) => send::like_comment(graph, &token, ig, id).await,
+        ("public_reply", Some(id)) => {
+            let text = message
+                .content
+                .as_ref()
+                .and_then(|v| v.get("text")?.as_str())
+                .context("public reply has no text")?;
+            send::public_reply(graph, &token, id, text).await
+        }
+        ("private_reply", Some(id)) => {
+            let content: Message = serde_json::from_value(message.content.unwrap_or_default())?;
+            send::send_message(graph, &token, ig, Recipient::Comment(id), &content).await
+        }
         ("message", _) => {
-            contact_id = contact::identity(
+            let contact_id = contact::identity(
                 conn,
                 account_id,
                 message.contact_id,
@@ -69,18 +80,11 @@ pub async fn handle(ctx: &WorkerContext, conn: &mut PgConnection, job: &Job) -> 
             .await?
             .context("contact has no identity on this channel account")?
             .0;
-            Recipient::Contact(&contact_id)
+            let content: Message = serde_json::from_value(message.content.unwrap_or_default())?;
+            send::send_message(graph, &token, ig, Recipient::Contact(&contact_id), &content).await
         }
-        (other, _) => bail!("cannot send an outbound message of kind {other:?} yet"),
+        (other, _) => bail!("invalid outbound message of kind {other:?}"),
     };
-    let sent = send::send_message(
-        ctx.graph.as_ref(),
-        &token,
-        &credentials.external_id,
-        recipient,
-        &content,
-    )
-    .await;
     let now = ctx.clock.now();
     match sent {
         Ok(sent) => {

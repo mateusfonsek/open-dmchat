@@ -1,4 +1,4 @@
-//! Sending messages: `POST /<IG_ID>/messages`.
+//! Sending messages and responding to comments.
 //!
 //! A private reply addresses the comment (`recipient.comment_id`), a regular
 //! message the contact (`recipient.id`). Text with buttons becomes a button
@@ -59,6 +59,41 @@ pub fn body(recipient: Recipient<'_>, message: &Message) -> Value {
 pub struct Sent {
     pub message_id: Option<String>,
     pub recipient_id: Option<String>,
+}
+
+pub async fn like_comment(
+    api: &dyn GraphApi,
+    token: &str,
+    ig_id: &str,
+    comment_id: &str,
+) -> Result<Sent, GraphError> {
+    api.call(
+        GraphRequest::new(GraphMethod::Post, format!("/{ig_id}/likes"), token)
+            .json(json!({"comment_id": comment_id})),
+    )
+    .await?;
+    Ok(Sent {
+        message_id: None,
+        recipient_id: None,
+    })
+}
+
+pub async fn public_reply(
+    api: &dyn GraphApi,
+    token: &str,
+    comment_id: &str,
+    text: &str,
+) -> Result<Sent, GraphError> {
+    let answer = api
+        .call(
+            GraphRequest::new(GraphMethod::Post, format!("/{comment_id}/replies"), token)
+                .json(json!({"message": text})),
+        )
+        .await?;
+    Ok(Sent {
+        message_id: answer.get("id").and_then(Value::as_str).map(str::to_owned),
+        recipient_id: None,
+    })
 }
 
 /// Sends `message` from Instagram account `ig_id`.

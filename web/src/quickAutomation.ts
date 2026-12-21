@@ -5,6 +5,8 @@ export const LIMITS = {
 	textBytes: 1000,
 	buttonTextChars: 640,
 	buttons: 3,
+	replyVariants: 3,
+	publicReplyChars: 2200,
 	buttonTitleChars: 20,
 } as const;
 
@@ -15,6 +17,9 @@ export type LinkAnswers = {
 	post_scope: "specific" | "any";
 	media_id: string | null;
 	keywords: string[];
+	exclude_keywords?: string[];
+	include_replies?: boolean;
+	public_reply_variants?: string[];
 	link_text: string;
 	link_buttons: LinkButton[];
 	[other: string]: unknown;
@@ -85,12 +90,38 @@ function error(
  * Checks the form against Instagram's limits before it is sent. The server
  * applies the same rules and answers with errors of the same shape.
  */
-export function validate(answers: LinkAnswers): FieldError[] {
+export function validate(
+	answers: LinkAnswers,
+	toggles: Record<string, boolean> = {},
+): FieldError[] {
 	const errors: FieldError[] = [];
 	if (answers.post_scope === "specific" && !answers.media_id)
 		errors.push(error("media_id", "required"));
 	if (!answers.keywords.some((k) => /[\p{L}\p{N}\p{So}]/u.test(k)))
 		errors.push(error("keywords", "required"));
+	if (toggles.public_reply) {
+		const variants = answers.public_reply_variants ?? [];
+		if (!variants.length)
+			errors.push(error("public_reply_variants", "too_few", { limit: 1 }));
+		if (variants.length > LIMITS.replyVariants)
+			errors.push(
+				error("public_reply_variants", "too_many", {
+					limit: LIMITS.replyVariants,
+				}),
+			);
+		variants.forEach((text, index) => {
+			if (!text.trim())
+				errors.push(error("public_reply_variants", "required", { index }));
+			else if (chars(text) > LIMITS.publicReplyChars)
+				errors.push(
+					error("public_reply_variants", "too_long", {
+						index,
+						limit: LIMITS.publicReplyChars,
+						unit: "chars",
+					}),
+				);
+		});
+	}
 	const text = textLimit(answers);
 	if (answers.link_text.trim() === "")
 		errors.push(error("link_text", "required"));

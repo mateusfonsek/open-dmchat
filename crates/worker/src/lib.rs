@@ -23,6 +23,8 @@ pub const LEASE: Duration = Duration::minutes(5);
 /// Everything job handlers need.
 #[derive(Clone)]
 pub struct WorkerContext {
+    /// Pick once when writing the outbox, so retries use the same text.
+    pub choose_reply: fn(&[String]) -> Option<&String>,
     pub pool: PgPool,
     pub clock: Arc<dyn Clock>,
     pub graph: Arc<dyn GraphApi>,

@@ -31,6 +31,7 @@ const draft = {
 		keywords: [],
 		exclude_keywords: [],
 		include_replies: false,
+		public_reply_variants: ["Sent!", "Check your DMs", "Done!"],
 		link_text: "Here’s the link you asked for 👇",
 		link_buttons: [{ title: "Open link", url: "" }],
 	},
@@ -141,6 +142,38 @@ it("creates the automation, blocks invalid input and activates the link message"
 		body: { revision: 1 },
 	});
 	screen.getByText("Active");
+});
+
+it("saves comment filters, toggles and edited public replies", async () => {
+	const calls = server();
+	render(<Automations accountId="acc" t={messages.en} language="en" />);
+	fireEvent.click(await screen.findByText("New Quick Automation"));
+	fireEvent.click(await screen.findByText("Any post"));
+	const fill = (name: string, value: string) =>
+		fireEvent.change(screen.getByLabelText(name), { target: { value } });
+	fill("Keywords", "link");
+	fill("Exclude keywords", "no, stop");
+	fill("Link (https://)", "https://example.com");
+	fireEvent.click(screen.getByLabelText("Include replies in comment threads"));
+	fireEvent.click(screen.getByLabelText("Like the comment"));
+	expect(screen.queryByLabelText("Reply 1")).toBeNull();
+	fireEvent.click(screen.getByLabelText("Reply publicly"));
+	expect(screen.queryByText("Add a reply")).toBeNull();
+	fireEvent.click(screen.getAllByLabelText("Remove reply")[1]);
+	fireEvent.click(screen.getByText("Add a reply"));
+	fireEvent.click(screen.getByText("Save draft"));
+	expect(calls.some((c) => c.method === "PUT")).toBe(false);
+	fill("Reply 3", "Here you go!");
+	fireEvent.click(screen.getByText("Save draft"));
+	await screen.findByText("Draft saved.");
+	expect(calls.find((c) => c.method === "PUT")?.body).toMatchObject({
+		toggles: { ...draft.toggles, like_comment: true, public_reply: true },
+		answers: {
+			exclude_keywords: ["no", "stop"],
+			include_replies: true,
+			public_reply_variants: ["Sent!", "Done!", "Here you go!"],
+		},
+	});
 });
 
 it("shows the server's field errors in Brazilian Portuguese", async () => {
