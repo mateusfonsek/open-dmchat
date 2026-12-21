@@ -62,6 +62,30 @@ export const REASONS: Record<string, Record<Language, string>> = {
 		en: "Instagram rejected the message",
 		"pt-BR": "O Instagram recusou a mensagem",
 	},
+	"not permitted by Instagram": {
+		en: "Instagram didn’t allow this message",
+		"pt-BR": "O Instagram não permitiu esta mensagem",
+	},
+	"could not connect to Instagram": {
+		en: "Instagram couldn’t be reached after several attempts",
+		"pt-BR": "Não foi possível acessar o Instagram após várias tentativas",
+	},
+	"could not prepare the send": {
+		en: "The message couldn’t be prepared for sending",
+		"pt-BR": "Não foi possível preparar a mensagem para envio",
+	},
+	"outbound message has no valid content": {
+		en: "The message content is not valid",
+		"pt-BR": "O conteúdo da mensagem não é válido",
+	},
+	"contact has no identity on this channel account": {
+		en: "The contact is not known on this Instagram account",
+		"pt-BR": "O contato não é conhecido nesta conta do Instagram",
+	},
+	"outbound message kind cannot be sent yet": {
+		en: "This kind of message can’t be sent yet",
+		"pt-BR": "Este tipo de mensagem ainda não pode ser enviado",
+	},
 	"Instagram temporarily unavailable": {
 		en: "Instagram was unavailable after several attempts",
 		"pt-BR": "O Instagram ficou indisponível após várias tentativas",

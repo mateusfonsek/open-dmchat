@@ -81,6 +81,14 @@ async fn comment(app: &TestApp, ig: &str, comment: Comment) {
     app.drain_jobs().await;
 }
 
+/// Lets paced sends (one per interval per Instagram account) go out.
+async fn deliver(app: &TestApp) {
+    for _ in 0..12 {
+        app.advance(Duration::seconds(5));
+        app.drain_jobs().await;
+    }
+}
+
 async fn get(app: &TestApp, owner: &Owner, path: &str) -> Value {
     let res = app
         .with_cookie("GET", &owner.uri(path), &owner.cookie)
@@ -135,6 +143,7 @@ async fn a_comment_to_link_run_shows_its_steps_and_sent_messages(pool: PgPool) {
         Comment::new("c1", "link please").named("ana.example"),
     )
     .await;
+    deliver(&app).await;
 
     let list = runs(&app, &owner, &automation).await;
     assert_eq!(list.len(), 1);
@@ -195,7 +204,7 @@ async fn cancelled_and_failed_runs_show_their_reason(pool: PgPool) {
     app.graph.fail(
         GraphMethod::Post,
         &format!("/{IG}/messages"),
-        graph_error(10, Some(2_534_023)),
+        graph_error(-1, Some(2_534_023)),
     );
     comment(
         &app,
@@ -217,6 +226,7 @@ async fn cancelled_and_failed_runs_show_their_reason(pool: PgPool) {
         Comment::new("failed", "link").by("9000000000000003"),
     )
     .await;
+    deliver(&app).await;
 
     let list = runs(&app, &owner, &automation).await;
     let ids: Vec<_> = list.iter().map(|r| r["id"].as_str().unwrap()).collect();
@@ -254,7 +264,7 @@ async fn cancelled_and_failed_runs_show_their_reason(pool: PgPool) {
     assert_eq!(message["kind"], "private_reply");
     assert_eq!(message["status"], "failed");
     assert_eq!(message["error_reason"], "private reply already used");
-    assert_eq!(message["error_code"], 10);
+    assert_eq!(message["error_code"], -1);
     assert_eq!(message["error_subcode"], 2_534_023);
 }
 

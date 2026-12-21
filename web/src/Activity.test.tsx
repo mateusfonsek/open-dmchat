@@ -60,7 +60,7 @@ const detail = {
 			status: "failed",
 			text: "Here is the guide",
 			error_reason: "private reply already used",
-			error_code: 10,
+			error_code: -1,
 			error_subcode: 2534023,
 			queued_at: "2030-01-01T10:00:00Z",
 			sent_at: null,
@@ -141,7 +141,7 @@ it("opens a run with its steps, messages and send errors", async () => {
 	expect(screen.getByText("Here is the guide")).toBeTruthy();
 	expect(
 		screen.getByText(
-			"This comment already got its private reply (Instagram error 10/2534023)",
+			"This comment already got its private reply (Instagram error -1/2534023)",
 		),
 	).toBeTruthy();
 	fireEvent.click(screen.getByText("Activity"));
