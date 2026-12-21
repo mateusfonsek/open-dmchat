@@ -315,6 +315,7 @@ it("keeps edited welcome fields when toggled off and on", async () => {
 		toggles: { welcome_message: true },
 		answers: { welcome_text: "Welcome!", welcome_button_title: "Continue" },
 	});
+});
 
 it("opens each automation's Activity from the list and from the editor", async () => {
 	const calls: string[] = [];
