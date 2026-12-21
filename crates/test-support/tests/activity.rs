@@ -403,7 +403,7 @@ async fn ambiguous_deliveries_show_as_unknown_not_as_not_sent(pool: PgPool) {
         CREATE TRIGGER lose_result BEFORE UPDATE ON outbound_message
         FOR EACH ROW WHEN (NEW.status = 'sent') EXECUTE FUNCTION lose_result()",
     )
-    .execute(&app.pool)
+    .execute(&app.migrator)
     .await
     .unwrap();
     comment(
@@ -414,7 +414,7 @@ async fn ambiguous_deliveries_show_as_unknown_not_as_not_sent(pool: PgPool) {
     .await;
     deliver(&app).await;
     sqlx::query("DROP TRIGGER lose_result ON outbound_message")
-        .execute(&app.pool)
+        .execute(&app.migrator)
         .await
         .unwrap();
     app.advance(Duration::minutes(6));
