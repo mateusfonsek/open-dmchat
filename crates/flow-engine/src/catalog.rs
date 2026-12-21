@@ -101,4 +101,125 @@ mod tests {
         assert!(template.default_toggles().values().all(|on| !on));
         assert!(render(&template, &Toggles::new(), &answers).is_ok());
     }
+    fn link_answers(language: &str) -> (Template, crate::template::Answers) {
+        let template = all().remove(0);
+        let mut answers = template.default_answers(language);
+        answers.insert(
+            "link_buttons".into(),
+            serde_json::json!([{"title": "Open", "url": "https://example.com"}]),
+        );
+        (template, answers)
+    }
+
+    fn postback_target(node: &crate::Node) -> Option<crate::NodeId> {
+        let crate::Node::SendMessage(m) = node else {
+            panic!("expected a message")
+        };
+        match &m.buttons[0].action {
+            crate::flow::ButtonAction::Postback { next } => *next,
+            other => panic!("expected a postback, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn ask_to_follow_adds_the_follow_gate_after_the_welcome_tap() {
+        use crate::{Node, flow::FollowStatus};
+        let (template, answers) = link_answers("en");
+        let toggles = Toggles::from([
+            ("welcome_message".into(), true),
+            ("ask_to_follow".into(), true),
+        ]);
+        let flow = render(&template, &toggles, &answers).unwrap();
+        assert_eq!(flow.validate(crate::FlowOrigin::Comment), Ok(()));
+        assert_eq!(flow.nodes.len(), 4);
+        let welcome = &flow.nodes[&flow.start.unwrap()];
+        let gate_id = postback_target(welcome).unwrap();
+        let Node::Condition(gate) = &flow.nodes[&gate_id] else {
+            panic!("the welcome tap goes to the condition")
+        };
+        let link = gate.rules[0].next.unwrap();
+        assert!(matches!(
+            gate.rules[0].when,
+            crate::flow::Predicate::FollowStatus {
+                operator: crate::flow::Operator::Is,
+                value: FollowStatus::Yes
+            }
+        ));
+        let limit = gate.visit_limit.as_ref().unwrap();
+        assert_eq!((limit.max_visits, limit.next), (3, Some(link)));
+        let request = &flow.nodes[&gate.otherwise.unwrap()];
+        let Node::SendMessage(m) = request else {
+            panic!("else is the request")
+        };
+        assert_eq!(
+            m.text,
+            "Almost there! Follow us, then tap the button below to get the link."
+        );
+        assert_eq!(m.buttons[0].title, "I’m following");
+        assert_eq!(m.next, None);
+        assert_eq!(postback_target(request), Some(gate_id));
+        let Node::SendMessage(link) = &flow.nodes[&link] else {
+            panic!("the link")
+        };
+        assert_eq!(link.text, "Here’s the link you asked for 👇");
+
+        let (template, answers) = link_answers("pt-BR");
+        let flow = render(&template, &toggles, &answers).unwrap();
+        let Node::SendMessage(m) = &flow.nodes[&gate.otherwise.unwrap()] else {
+            panic!("the request")
+        };
+        assert_eq!(m.buttons[0].title, "Já estou seguindo");
+    }
+
+    #[test]
+    fn without_ask_to_follow_the_welcome_tap_goes_straight_to_the_link() {
+        let (template, answers) = link_answers("en");
+        let toggles = Toggles::from([("welcome_message".into(), true)]);
+        let flow = render(&template, &toggles, &answers).unwrap();
+        assert_eq!(flow.nodes.len(), 2);
+        assert!(
+            !flow
+                .nodes
+                .values()
+                .any(|n| matches!(n, crate::Node::Condition(_)))
+        );
+        let link = postback_target(&flow.nodes[&flow.start.unwrap()]).unwrap();
+        let crate::Node::SendMessage(link) = &flow.nodes[&link] else {
+            panic!("the link")
+        };
+        assert_eq!(link.text, "Here’s the link you asked for 👇");
+        // The request's answers are not validated while the toggle is off.
+        let mut answers = answers;
+        answers.insert("follow_button_title".into(), serde_json::json!(""));
+        assert!(render(&template, &toggles, &answers).is_ok());
+    }
+
+    #[test]
+    fn ask_to_follow_requires_the_welcome_message_and_valid_texts() {
+        let (template, mut answers) = link_answers("en");
+        let errors = render(
+            &template,
+            &Toggles::from([("ask_to_follow".into(), true)]),
+            &answers,
+        )
+        .unwrap_err();
+        assert_eq!(
+            errors.iter().map(|e| e.field.as_str()).collect::<Vec<_>>(),
+            ["ask_to_follow"]
+        );
+        answers.insert("follow_text".into(), serde_json::json!(""));
+        answers.insert(
+            "follow_button_title".into(),
+            serde_json::json!("x".repeat(21)),
+        );
+        let toggles = Toggles::from([
+            ("welcome_message".into(), true),
+            ("ask_to_follow".into(), true),
+        ]);
+        let errors = render(&template, &toggles, &answers).unwrap_err();
+        assert_eq!(
+            errors.iter().map(|e| e.field.as_str()).collect::<Vec<_>>(),
+            ["follow_text", "follow_button_title"]
+        );
+    }
 }

@@ -52,6 +52,14 @@ export const messages = {
 		welcomeToggle: "Send a welcome message first",
 		welcomeTitle: "Welcome button title",
 		sendAfterTap: "Send the link when the contact taps the button",
+		askToFollow: "Ask to follow",
+		askToFollowToggle: "Ask the contact to follow you before sending the link",
+		askToFollowHint:
+			"Contacts who don’t follow you get this request with an “I’m following” button. After three requests they get the link anyway.",
+		askToFollowLocked:
+			"Turn on the welcome message to use this: the follow check runs when the contact taps the welcome button.",
+		followText: "Follow request",
+		followTitle: "“I’m following” button title",
 		variantsHint:
 			"Write up to three replies. One is picked at random for each comment.",
 		variant: "Reply",
@@ -144,6 +152,7 @@ export const messages = {
 				like_comment: "Like the comment",
 				public_reply: "Reply publicly",
 				send_message: "Send a message",
+				condition: "Check a condition",
 			} as Record<string, string>,
 			kinds: {
 				like: "Like",
@@ -213,6 +222,14 @@ export const messages = {
 		welcomeToggle: "Enviar uma mensagem de boas-vindas antes",
 		welcomeTitle: "Título do botão de boas-vindas",
 		sendAfterTap: "Enviar o link quando o contato tocar no botão",
+		askToFollow: "Pedir para seguir",
+		askToFollowToggle: "Pedir que o contato siga você antes de enviar o link",
+		askToFollowHint:
+			"Contatos que não seguem você recebem este pedido com um botão “Já estou seguindo”. Depois de três pedidos, recebem o link mesmo assim.",
+		askToFollowLocked:
+			"Ative a mensagem de boas-vindas para usar esta opção: a verificação acontece quando o contato toca no botão de boas-vindas.",
+		followText: "Pedido para seguir",
+		followTitle: "Título do botão “Já estou seguindo”",
 		variantsHint:
 			"Escreva até três respostas. Uma delas será sorteada para cada comentário.",
 		variant: "Resposta",
@@ -305,6 +322,7 @@ export const messages = {
 				like_comment: "Curtir o comentário",
 				public_reply: "Responder publicamente",
 				send_message: "Enviar uma mensagem",
+				condition: "Verificar uma condição",
 			} as Record<string, string>,
 			kinds: {
 				like: "Curtida",

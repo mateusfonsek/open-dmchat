@@ -96,6 +96,22 @@ pub async fn run_once(ctx: &WorkerContext) -> Result<Option<Handled>> {
             Ok(Some(outcome)) => Ok(outcome),
             Err(error) => Err(error),
         }
+    } else if job.kind == dmchat_jobs::kind::RUN_LOOKUP {
+        // Meta is called with no transaction open (ADR-0004).
+        use handlers::run_lookup::{self, Prepared};
+        match run_lookup::prepare(ctx, &mut tx, &job).await {
+            Ok(Prepared::Call(call)) => {
+                tx.commit().await?;
+                let answer = run_lookup::call(ctx, &call).await;
+                tx = ctx.pool.begin().await?;
+                if let Some(id) = job.account_id {
+                    dmchat_db::account::scope(&mut tx, id).await?;
+                }
+                run_lookup::complete(ctx, &mut tx, &job, *call, answer).await
+            }
+            Ok(Prepared::Done(outcome)) => Ok(outcome),
+            Err(error) => Err(error),
+        }
     } else {
         handlers::dispatch(ctx, &mut tx, &job).await
     };

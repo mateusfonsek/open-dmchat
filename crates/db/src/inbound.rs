@@ -189,3 +189,45 @@ pub async fn mark_message(
         .await?;
     Ok(())
 }
+
+/// What a tap did: `continued_run` or `started_run` with the run, or
+/// `recorded` with the reason it was held back (`paused`,
+/// `max_runs_per_hour`, `inactive_automation`, `invalid_payload`).
+pub async fn record_tap(
+    conn: &mut PgConnection,
+    account_id: Uuid,
+    id: Uuid,
+    status: &str,
+    run_id: Option<Uuid>,
+    hold_reason: Option<&str>,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE message_event SET status = $3, run_id = $4, hold_reason = $5
+          WHERE account_id = $1 AND id = $2",
+    )
+    .bind(account_id)
+    .bind(id)
+    .bind(status)
+    .bind(run_id)
+    .bind(hold_reason)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// The comment with this platform id, e.g. the origin of a run.
+pub async fn find_comment(
+    conn: &mut PgConnection,
+    account_id: Uuid,
+    comment_id: &str,
+) -> sqlx::Result<Option<CommentEvent>> {
+    sqlx::query_as(
+        "SELECT id, channel_account_id, contact_id, comment_id, media_id, parent_id, text, status,
+                run_id
+           FROM comment_event WHERE account_id = $1 AND comment_id = $2",
+    )
+    .bind(account_id)
+    .bind(comment_id)
+    .fetch_optional(conn)
+    .await
+}

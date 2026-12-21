@@ -3,8 +3,10 @@ import { messages } from "./i18n";
 import {
 	describe as describeError,
 	isHttpsUrl,
+	isLocked,
 	type LinkAnswers,
 	parseKeywords,
+	setToggle,
 	validate,
 } from "./quickAutomation";
 
@@ -148,4 +150,44 @@ it("checks welcome fields only when enabled and counts Unicode characters", () =
 		"required",
 		"required",
 	]);
+});
+
+it("locks ask to follow until the welcome message is on", () => {
+	expect(isLocked({}, "ask_to_follow")).toBe(true);
+	expect(isLocked({ welcome_message: false }, "ask_to_follow")).toBe(true);
+	expect(isLocked({ welcome_message: true }, "ask_to_follow")).toBe(false);
+	expect(isLocked({}, "welcome_message")).toBe(false);
+	// A locked toggle cannot be turned on.
+	expect(setToggle({}, "ask_to_follow", true)).toEqual({});
+	const on = setToggle(
+		setToggle({}, "welcome_message", true),
+		"ask_to_follow",
+		true,
+	);
+	expect(on).toEqual({ welcome_message: true, ask_to_follow: true });
+	// Turning the welcome message off turns the follow gate off too.
+	expect(setToggle(on, "welcome_message", false)).toEqual({
+		welcome_message: false,
+		ask_to_follow: false,
+	});
+});
+
+it("validates the follow request only while ask to follow is on", () => {
+	const answers = {
+		...valid,
+		welcome_text: "Hi",
+		welcome_button_title: "Send it",
+		follow_text: "",
+		follow_button_title: "x".repeat(21),
+	};
+	expect(validate(answers, { welcome_message: true })).toEqual([]);
+	const fields = (toggles: Record<string, boolean>) =>
+		validate(answers, toggles).map((e) => `${e.field}:${e.code}`);
+	expect(fields({ welcome_message: true, ask_to_follow: true })).toEqual([
+		"follow_text:required",
+		"follow_button_title:too_long",
+	]);
+	expect(
+		fields({ ask_to_follow: true }).filter((f) => f.startsWith("ask")),
+	).toEqual(["ask_to_follow:requires"]);
 });

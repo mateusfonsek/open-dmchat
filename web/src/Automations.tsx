@@ -21,9 +21,11 @@ import {
 	describe,
 	errorsFor,
 	chars,
+	isLocked,
 	LIMITS,
 	type LinkAnswers,
 	parseKeywords,
+	setToggle,
 	textLimit,
 	validate,
 } from "./quickAutomation";
@@ -613,7 +615,9 @@ function Editor({
 							type="checkbox"
 							checked={toggles.welcome_message ?? false}
 							onChange={(e) => {
-								setToggles({ ...toggles, welcome_message: e.target.checked });
+								setToggles(
+									setToggle(toggles, "welcome_message", e.target.checked),
+								);
 								setNotice(undefined);
 							}}
 						/>
@@ -660,6 +664,77 @@ function Editor({
 							</small>
 							<Errors
 								errors={errorsFor(errors, "welcome_button_title")}
+								t={t}
+							/>
+						</div>
+					</>
+				)}
+			</fieldset>
+			<fieldset disabled={busy}>
+				<legend>{t.askToFollow}</legend>
+				<div className="choices">
+					<label>
+						<input
+							type="checkbox"
+							checked={toggles.ask_to_follow ?? false}
+							disabled={isLocked(toggles, "ask_to_follow")}
+							aria-describedby="ask_to_follow-hint"
+							onChange={(e) => {
+								setToggles(
+									setToggle(toggles, "ask_to_follow", e.target.checked),
+								);
+								setNotice(undefined);
+							}}
+						/>
+						{t.askToFollowToggle}
+					</label>
+				</div>
+				<p className="hint" id="ask_to_follow-hint">
+					{isLocked(toggles, "ask_to_follow")
+						? t.askToFollowLocked
+						: t.askToFollowHint}
+				</p>
+				<Errors errors={errorsFor(errors, "ask_to_follow")} t={t} />
+				{toggles.ask_to_follow && (
+					<>
+						<div className="field">
+							<label className="stack" htmlFor="follow_text">
+								{t.followText}
+							</label>
+							<textarea
+								id="follow_text"
+								rows={3}
+								value={answers.follow_text ?? ""}
+								aria-invalid={errorsFor(errors, "follow_text").length > 0}
+								aria-describedby="follow_text-count"
+								onChange={(e) => change({ follow_text: e.target.value })}
+							/>
+							<small id="follow_text-count">
+								{chars(answers.follow_text ?? "")}/{LIMITS.buttonTextChars}
+							</small>
+							<Errors errors={errorsFor(errors, "follow_text")} t={t} />
+						</div>
+						<div className="field">
+							<label className="stack" htmlFor="follow_button_title">
+								{t.followTitle}
+							</label>
+							<input
+								id="follow_button_title"
+								value={answers.follow_button_title ?? ""}
+								aria-invalid={
+									errorsFor(errors, "follow_button_title").length > 0
+								}
+								aria-describedby="follow_button_title-count"
+								onChange={(e) =>
+									change({ follow_button_title: e.target.value })
+								}
+							/>
+							<small id="follow_button_title-count">
+								{chars(answers.follow_button_title ?? "")}/
+								{LIMITS.buttonTitleChars}
+							</small>
+							<Errors
+								errors={errorsFor(errors, "follow_button_title")}
 								t={t}
 							/>
 						</div>

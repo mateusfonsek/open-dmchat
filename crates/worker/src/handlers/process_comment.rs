@@ -101,11 +101,13 @@ pub async fn handle(ctx: &WorkerContext, conn: &mut PgConnection, job: &Job) -> 
             let run_id = start_run(
                 ctx,
                 conn,
-                account_id,
-                automation_id,
-                flow_version_id,
-                &comment,
-                &state.policy,
+                Start {
+                    account_id,
+                    automation_id,
+                    flow_version_id,
+                    comment: &comment,
+                    policy: &state.policy,
+                },
             )
             .await?;
             inbound::mark_comment(conn, account_id, id, "started_run", run_id).await?;
@@ -135,22 +137,32 @@ fn live_trigger(row: CommentTriggerRow) -> Option<LiveTrigger> {
     })
 }
 
+struct Start<'a> {
+    account_id: Uuid,
+    automation_id: Uuid,
+    flow_version_id: Uuid,
+    comment: &'a CommentEvent,
+    policy: &'a Policy,
+}
+
 /// Starts a run of `flow_version_id`, the version the matching trigger was
 /// published with, for the comment's contact.
 async fn start_run(
     ctx: &WorkerContext,
     conn: &mut PgConnection,
-    account_id: Uuid,
-    automation_id: Uuid,
-    flow_version_id: Uuid,
-    comment: &CommentEvent,
-    policy: &Policy,
+    start: Start<'_>,
 ) -> Result<Option<Uuid>> {
+    let Start {
+        account_id,
+        automation_id,
+        flow_version_id,
+        comment,
+        policy,
+    } = start;
     let now = ctx.clock.now();
     let Some(flow) = automation::flow_version(conn, account_id, flow_version_id).await? else {
         return Ok(None);
     };
-    execution::supersede(conn, account_id, comment.contact_id, now).await?;
     let identity = contact::identity(
         conn,
         account_id,
@@ -169,6 +181,8 @@ async fn start_run(
                 .map_err(|errors| anyhow::anyhow!("invalid comment flow: {errors:?}"))?;
             Ok(step(&flow, &RunState::new(), &snapshot, Input::Start)?)
         });
+    // The newer run always wins (ADR-0003).
+    execution::supersede(conn, account_id, comment.contact_id, now).await?;
     let step = match outcome {
         Ok(step) => step,
         Err(error) => {
@@ -184,6 +198,7 @@ async fn start_run(
                     current_node_id: None,
                     origin_comment_id: Some(&comment.comment_id),
                     error: Some(&format!("{error:#}")),
+                    visits: None,
                 },
                 true,
                 now,
@@ -192,6 +207,7 @@ async fn start_run(
             return Ok(Some(run_id));
         }
     };
+    let visits = execution::visits_to_json(&step.state.visits);
     let run_id = run::insert(
         conn,
         account_id,
@@ -203,6 +219,7 @@ async fn start_run(
             current_node_id: step.state.current_node,
             origin_comment_id: Some(&comment.comment_id),
             error: None,
+            visits: Some(&visits),
         },
         !step.state.status.is_active(),
         now,
@@ -219,6 +236,7 @@ async fn start_run(
             channel_account_id: comment.channel_account_id,
             comment: Some(comment),
             done: 0,
+            wait_seq: 0,
         },
         policy,
         step,

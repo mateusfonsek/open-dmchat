@@ -20,8 +20,9 @@
 //!
 //! - questions: an optional `question` on [`SendMessage`] with `on_reply`,
 //!   `on_timeout` and `on_skip` edges (a question is part of a message step);
-//! - conditions: a `condition` node (e.g. follow status) with one edge per
-//!   branch.
+//! - facts and operators of a [`Condition`]: a new [`Predicate`] variant
+//!   (with its own operator type) or a new operator variant, plus a field of
+//!   [`Facts`] for its value. Existing flows keep their shape.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -51,6 +52,151 @@ pub enum Node {
         next: Option<NodeId>,
     },
     SendMessage(SendMessage),
+    Condition(Condition),
+}
+
+/// Branches on facts about the contact: an ordered if / else-if chain of
+/// `rules` (the first whose predicate holds wins), then `else`.
+///
+/// ```json
+/// {
+///   "type": "condition",
+///   "rules": [
+///     {"when": {"fact": "follow_status", "operator": "is", "value": "yes"}, "next": "…"}
+///   ],
+///   "else": "…",
+///   "visit_limit": {"max_visits": 3, "next": "…"}
+/// }
+/// ```
+///
+/// Facts are looked up live by the runtime each time the condition is
+/// evaluated (see [`crate::engine`]); they are never stored.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Condition {
+    pub rules: Vec<Rule>,
+    /// Where the run continues when no rule holds.
+    #[serde(rename = "else")]
+    pub otherwise: Option<NodeId>,
+    /// Caps how often one contact's runs evaluate this condition, so a loop
+    /// through it (e.g. "ask to follow" → tap → check again) always ends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visit_limit: Option<VisitLimit>,
+}
+
+/// One branch of a [`Condition`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Rule {
+    pub when: Predicate,
+    pub next: Option<NodeId>,
+}
+
+/// A test on one fact. Each fact has its own operators and value type.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "fact", rename_all = "snake_case")]
+pub enum Predicate {
+    FollowStatus {
+        operator: Operator,
+        value: FollowStatus,
+    },
+}
+
+/// Comparison of a fact with a value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Operator {
+    Is,
+    IsNot,
+}
+
+/// Whether the contact follows the channel account. `Unknown` when the
+/// channel does not tell (e.g. before the contact interacted with it).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FollowStatus {
+    Yes,
+    No,
+    Unknown,
+}
+
+/// A fact a condition reads, looked up by the runtime.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Fact {
+    FollowStatus,
+}
+
+/// Values of looked-up facts; `None` when not looked up.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Facts {
+    pub follow_status: Option<FollowStatus>,
+}
+
+/// After `max_visits` evaluations, the next visit goes to `next` without
+/// evaluating the rules.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VisitLimit {
+    #[serde(default = "default_max_visits")]
+    pub max_visits: u32,
+    pub next: Option<NodeId>,
+}
+
+/// Default of [`VisitLimit::max_visits`].
+pub const DEFAULT_MAX_VISITS: u32 = 3;
+
+fn default_max_visits() -> u32 {
+    DEFAULT_MAX_VISITS
+}
+
+impl Predicate {
+    pub fn fact(&self) -> Fact {
+        match self {
+            Predicate::FollowStatus { .. } => Fact::FollowStatus,
+        }
+    }
+
+    /// Whether the predicate holds; `None` when its fact is missing.
+    pub fn holds(&self, facts: &Facts) -> Option<bool> {
+        match self {
+            Predicate::FollowStatus { operator, value } => {
+                let actual = facts.follow_status?;
+                Some(match operator {
+                    Operator::Is => actual == *value,
+                    Operator::IsNot => actual != *value,
+                })
+            }
+        }
+    }
+}
+
+impl Condition {
+    /// The facts the rules read, each once, in a stable order.
+    pub fn facts(&self) -> Vec<Fact> {
+        let facts: BTreeSet<Fact> = self.rules.iter().map(|r| r.when.fact()).collect();
+        facts.into_iter().collect()
+    }
+
+    /// Where the run continues; `None` when a fact the rules read is missing.
+    pub fn evaluate(&self, facts: &Facts) -> Option<Option<NodeId>> {
+        for rule in &self.rules {
+            if rule.when.holds(facts)? {
+                return Some(rule.next);
+            }
+        }
+        Some(self.otherwise)
+    }
+
+    pub fn edges(&self) -> Vec<Option<NodeId>> {
+        let mut edges: Vec<_> = self.rules.iter().map(|r| r.next).collect();
+        edges.push(self.otherwise);
+        edges.extend(self.visit_limit.as_ref().map(|l| l.next));
+        edges
+    }
+
+    pub fn edges_mut(&mut self) -> Vec<&mut Option<NodeId>> {
+        let mut edges: Vec<_> = self.rules.iter_mut().map(|r| &mut r.next).collect();
+        edges.push(&mut self.otherwise);
+        edges.extend(self.visit_limit.as_mut().map(|l| &mut l.next));
+        edges
+    }
 }
 
 /// Sends one message, then continues to `next` (or ends the run).
@@ -93,6 +239,7 @@ impl Node {
             Node::LikeComment { .. } => "like_comment",
             Node::PublicReply { .. } => "public_reply",
             Node::SendMessage(_) => "send_message",
+            Node::Condition(_) => "condition",
         }
     }
 
@@ -109,6 +256,7 @@ impl Node {
                 }
                 edges
             }
+            Node::Condition(c) => c.edges_mut(),
         }
     }
 
@@ -124,6 +272,7 @@ impl Node {
                 }
                 edges
             }
+            Node::Condition(c) => c.edges(),
         }
     }
 }
@@ -175,6 +324,8 @@ pub enum FlowError {
         node: NodeId,
         button: Uuid,
     },
+    /// A condition whose visit limit allows no visit.
+    InvalidVisitLimit(NodeId),
     /// A message the channel cannot deliver.
     Content {
         node: NodeId,
@@ -206,9 +357,10 @@ impl Flow {
                 }
             }
         }
-        // A back edge from a message would run a prefix action again.
+        // A back edge from a message or condition would run a prefix action
+        // again.
         for node in self.nodes.values() {
-            if matches!(node, Node::SendMessage(_)) {
+            if !matches!(node, Node::LikeComment { .. } | Node::PublicReply { .. }) {
                 for next in node.edges().into_iter().flatten() {
                     prefix.remove(&next);
                 }
@@ -229,6 +381,11 @@ impl Flow {
             }
             match node {
                 Node::LikeComment { .. } => {}
+                Node::Condition(c) => {
+                    if c.visit_limit.as_ref().is_some_and(|l| l.max_visits == 0) {
+                        errors.push(FlowError::InvalidVisitLimit(*id));
+                    }
+                }
                 Node::PublicReply { variants, .. } => {
                     if !(1..=3).contains(&variants.len())
                         || variants
@@ -317,6 +474,44 @@ mod tests {
         );
         flow.start = Some(id(1));
         assert_eq!(flow.validate(FlowOrigin::Comment), Err(vec![misplaced(1)]));
+    }
+
+    #[test]
+    fn a_condition_round_trips_and_its_visit_limit_defaults_to_three() {
+        let json = json!({
+            "start": id(1),
+            "nodes": {
+                id(1).to_string(): {
+                    "type": "condition",
+                    "rules": [{"when": {"fact": "follow_status", "operator": "is", "value": "yes"},
+                               "next": id(2)}],
+                    "else": null,
+                    "visit_limit": {"max_visits": 3, "next": id(2)}
+                },
+                id(2).to_string(): {"type": "send_message", "text": "Here", "next": null}
+            }
+        });
+        let mut flow: Flow = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&flow).unwrap(), json);
+        assert_eq!(flow.validate(FlowOrigin::Comment), Ok(()));
+        let Node::Condition(condition) = flow.nodes.get_mut(&id(1)).unwrap() else {
+            unreachable!()
+        };
+        assert_eq!(condition.edges(), [Some(id(2)), None, Some(id(2))]);
+        let limit: VisitLimit = serde_json::from_value(json!({"next": null})).unwrap();
+        assert_eq!(limit.max_visits, DEFAULT_MAX_VISITS);
+        condition.visit_limit.as_mut().unwrap().max_visits = 0;
+        condition.otherwise = Some(id(7));
+        assert_eq!(
+            flow.validate(FlowOrigin::Comment),
+            Err(vec![
+                FlowError::DanglingEdge {
+                    from: id(1),
+                    to: id(7)
+                },
+                FlowError::InvalidVisitLimit(id(1)),
+            ])
+        );
     }
 
     #[test]

@@ -2,6 +2,11 @@
 //! DMChat's own sends. Any other echo is a human reply that cancels the active run
 //! and pauses the contact (ADR-0012).
 //!
+//! A tap records what it did: the run it continued or started
+//! (`continued_run`, `started_run`), or why it was held back (`recorded` with
+//! `paused`, `max_runs_per_hour`, `inactive_automation` or
+//! `invalid_payload`).
+//!
 //! Runs under the contact's lock (ADR-0004), so a contact's comments and
 //! messages are handled one at a time, in arrival order.
 
@@ -52,8 +57,20 @@ pub async fn handle(
     }
     let now = ctx.clock.now();
     if let Some(payload) = &message.tap_payload {
-        handle_tap(ctx, conn, account_id, &message, payload).await?;
-        inbound::mark_message(conn, account_id, id, "recorded").await?;
+        let (status, run_id, hold) =
+            match handle_tap(ctx, conn, account_id, &message, payload).await? {
+                Tap::Held(reason) => ("recorded", None, Some(reason)),
+                Tap::Ran { run_id, resumed } => (
+                    if resumed {
+                        "continued_run"
+                    } else {
+                        "started_run"
+                    },
+                    Some(run_id),
+                    None,
+                ),
+            };
+        inbound::record_tap(conn, account_id, id, status, run_id, hold).await?;
         return Ok(Outcome::Done);
     }
     let matched = run::classify_echo(
@@ -90,17 +107,29 @@ pub async fn handle(
     Ok(Outcome::Done)
 }
 
+/// What a tap did.
+enum Tap {
+    /// Held back, with the reason stored on the event.
+    Held(&'static str),
+    Ran {
+        run_id: Uuid,
+        resumed: bool,
+    },
+}
+
+const INVALID_PAYLOAD: &str = "invalid_payload";
+
 async fn handle_tap(
     ctx: &WorkerContext,
     conn: &mut sqlx::PgConnection,
     account_id: Uuid,
     message: &inbound::MessageEvent,
     payload: &str,
-) -> Result<()> {
+) -> Result<Tap> {
     use dmchat_flow_engine::{ContactSnapshot, Flow, FlowOrigin, Input, RunState, RunStatus, step};
     let Some(tap) = ctx.token_key.verify_tap(payload) else {
         tracing::warn!(%account_id, event_id = %message.id, "ignoring invalid tap signature");
-        return Ok(());
+        return Ok(Tap::Held(INVALID_PAYLOAD));
     };
     let now = ctx.clock.now();
     let contact_id = message.contact_id;
@@ -110,21 +139,32 @@ async fn handle_tap(
         run::tap_source(conn, account_id, contact_id, tap.run_id, flow_version_id).await?
     else {
         tracing::info!(%account_id, event_id = %message.id, "ignoring tap without an active automation and matching run version");
-        return Ok(());
+        return Ok(Tap::Held("inactive_automation"));
     };
     let state = routing::contact_state(conn, account_id, contact_id, now).await?;
     let decision = route::route(&Event::Tap { run_id: tap.run_id }, &state, &[]);
-    let Decision::ContinueTap { resume } = decision else {
-        tracing::info!(%account_id, %contact_id, ?decision, "tap held back");
-        return Ok(());
+    let resume = match decision {
+        Decision::ContinueTap { resume } => resume,
+        Decision::Hold(reason) => {
+            tracing::info!(%account_id, %contact_id, reason = reason.as_str(), "tap held back");
+            return Ok(Tap::Held(reason.as_str()));
+        }
+        other => anyhow::bail!("unexpected decision for a tap: {other:?}"),
     };
+    // A run started by a tap carries on the loop counts of the run that sent
+    // the button (ADR-0002: the tap continues that flow).
+    let visits = execution::visits_from_json(source.visits);
     let run_state = if resume {
         RunState {
             status: RunStatus::parse(&source.status).context("unknown run status")?,
             current_node: source.current_node_id,
+            visits,
         }
     } else {
-        RunState::new()
+        RunState {
+            visits,
+            ..RunState::new()
+        }
     };
     let snapshot = ContactSnapshot {
         username: contact::identity(conn, account_id, contact_id, channel_account_id)
@@ -132,10 +172,15 @@ async fn handle_tap(
             .context("tap has no identity")?
             .1,
     };
-    let flow: Flow = serde_json::from_value(source.flow)?;
+    // A stored flow that cannot be read is settled once, like an invalid one;
+    // its contents are not logged.
+    let Ok(flow) = serde_json::from_value::<Flow>(source.flow) else {
+        tracing::warn!(%account_id, %flow_version_id, "tap flow cannot be decoded");
+        return Ok(Tap::Held(INVALID_PAYLOAD));
+    };
     if let Err(errors) = flow.validate(FlowOrigin::Comment) {
         tracing::warn!(%account_id, %flow_version_id, ?errors, "invalid tap flow");
-        return Ok(());
+        return Ok(Tap::Held(INVALID_PAYLOAD));
     }
     let input = Input::Tap {
         node: tap.node_id,
@@ -145,24 +190,33 @@ async fn handle_tap(
         Ok(step) => step,
         Err(error) => {
             tracing::warn!(%account_id, %flow_version_id, %error, "cannot continue tap");
-            return Ok(());
+            return Ok(Tap::Held(INVALID_PAYLOAD));
         }
     };
     let status = step.state.status.as_str();
     let ended = !step.state.status.is_active();
     let current_node_id = step.state.current_node;
-    let (run_id, done) = if resume {
-        run::advance(
+    let visits = execution::visits_to_json(&step.state.visits);
+    let (run_id, done, wait_seq) = if resume {
+        let wait_seq = run::advance(
             conn,
             account_id,
             tap.run_id,
-            status,
-            current_node_id,
-            ended,
+            run::Advance {
+                status,
+                current_node_id,
+                ended,
+                visits: &visits,
+                error: None,
+            },
             now,
         )
         .await?;
-        (tap.run_id, u32::try_from(source.steps).unwrap_or(u32::MAX))
+        (
+            tap.run_id,
+            u32::try_from(source.steps).unwrap_or(u32::MAX),
+            wait_seq,
+        )
     } else {
         execution::supersede(conn, account_id, contact_id, now).await?;
         let id = run::insert(
@@ -176,12 +230,13 @@ async fn handle_tap(
                 current_node_id,
                 origin_comment_id: None,
                 error: None,
+                visits: Some(&visits),
             },
             ended,
             now,
         )
         .await?;
-        (id, 0)
+        (id, 0, 0)
     };
     execution::apply(
         ctx,
@@ -194,9 +249,14 @@ async fn handle_tap(
             run_id,
             comment: None,
             done,
+            wait_seq,
         },
         &state.policy,
         step,
     )
-    .await
+    .await?;
+    Ok(Tap::Ran {
+        run_id,
+        resumed: resume,
+    })
 }

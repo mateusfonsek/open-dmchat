@@ -22,10 +22,46 @@ export type LinkAnswers = {
 	public_reply_variants?: string[];
 	welcome_text?: string;
 	welcome_button_title?: string;
+	follow_text?: string;
+	follow_button_title?: string;
 	link_text: string;
 	link_buttons: LinkButton[];
 	[other: string]: unknown;
 };
+
+/**
+ * Toggles that need other toggles on, mirrored from the template's
+ * `requires`: the follow gate continues from the welcome message's button.
+ */
+export const TOGGLE_REQUIRES: Record<string, string[]> = {
+	ask_to_follow: ["welcome_message"],
+};
+
+/** A toggle is locked (off and disabled) while a toggle it needs is off. */
+export function isLocked(
+	toggles: Record<string, boolean>,
+	name: string,
+): boolean {
+	return (TOGGLE_REQUIRES[name] ?? []).some((required) => !toggles[required]);
+}
+
+/**
+ * Turns a toggle on or off. Turning one off also turns off the toggles that
+ * need it; a locked toggle cannot be turned on.
+ */
+export function setToggle(
+	toggles: Record<string, boolean>,
+	name: string,
+	on: boolean,
+): Record<string, boolean> {
+	if (on && isLocked(toggles, name)) return toggles;
+	let next = { ...toggles, [name]: on };
+	if (!on)
+		for (const [dependent, requires] of Object.entries(TOGGLE_REQUIRES))
+			if (requires.includes(name) && next[dependent])
+				next = setToggle(next, dependent, false);
+	return next;
+}
 
 export function chars(text: string): number {
 	return [...text].length;
@@ -124,11 +160,27 @@ export function validate(
 				);
 		});
 	}
-	if (toggles.welcome_message) {
-		for (const [field, limit] of [
-			["welcome_text", LIMITS.buttonTextChars],
-			["welcome_button_title", LIMITS.buttonTitleChars],
-		] as const) {
+	for (const [name, requires] of Object.entries(TOGGLE_REQUIRES))
+		if (toggles[name] && requires.some((r) => !toggles[r]))
+			errors.push(error(name, "requires"));
+	for (const [toggle, fields] of [
+		[
+			"welcome_message",
+			[
+				["welcome_text", LIMITS.buttonTextChars],
+				["welcome_button_title", LIMITS.buttonTitleChars],
+			],
+		],
+		[
+			"ask_to_follow",
+			[
+				["follow_text", LIMITS.buttonTextChars],
+				["follow_button_title", LIMITS.buttonTitleChars],
+			],
+		],
+	] as const) {
+		if (!toggles[toggle]) continue;
+		for (const [field, limit] of fields) {
 			const value = answers[field] ?? "";
 			if (!value.trim()) errors.push(error(field, "required"));
 			else if (chars(value) > limit)

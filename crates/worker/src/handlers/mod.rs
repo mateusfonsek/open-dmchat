@@ -8,6 +8,7 @@ mod process_comment;
 mod process_message;
 mod process_raw_event;
 mod purge;
+pub(crate) mod run_lookup;
 pub(crate) mod send_outbound;
 
 pub(crate) mod routing;

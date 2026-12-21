@@ -5,8 +5,9 @@ import { expect, it } from "vitest";
 import { REASONS } from "./reasons";
 
 /**
- * Every reason the backend can store in `run.cancel_reason`,
- * `comment_event.hold_reason` or `outbound_message.error_reason`, read from
+ * Every reason the backend can store in `run.cancel_reason`, `run.error`
+ * (follow status lookups), `comment_event.hold_reason`,
+ * `message_event.hold_reason` or `outbound_message.error_reason`, read from
  * the Rust sources where those reasons are written.
  */
 function storedReasons(): Set<string> {
@@ -26,8 +27,12 @@ function storedReasons(): Set<string> {
 		/Rejection::\w+ => "([^"]+)"/g,
 		/\) => Some\("([^"]+)"\)/g,
 		/HoldReason::\w+ => "([^"]+)"/g,
+		/\bAnswer::(?:Fail|Retry)\(\s*"([^"]+)"/g,
+		/\bfail\("([^"]+)"\)/g,
+		/\.record\(conn, "([^"]+)"\)/g,
+		/\bTap::Held\(\s*"([^"]+)"/g,
 		// Named reasons, e.g. AUTOMATION_DELETED or NO_CHANNEL_ACCOUNT.
-		/const (?:AUTOMATION_\w+|DELIVERY_UNKNOWN_\w+|NO_CHANNEL_ACCOUNT): &str =\s*"([^"]+)"/g,
+		/const (?:AUTOMATION_\w+|DELIVERY_UNKNOWN_\w+|NO_CHANNEL_ACCOUNT|ACCESS_LOST|INVALID_PAYLOAD): &str =\s*"([^"]+)"/g,
 	];
 	const found = new Set<string>();
 	for (const file of files) {
@@ -56,6 +61,11 @@ it("has an English and a Portuguese text for every reason the backend stores", (
 		"delivery unknown after transport error",
 		"delivery unknown after interrupted send",
 		"could not prepare the send",
+		"could not reach Instagram",
+		"Instagram access lost: sign in again",
+		"inactive_automation",
+		"invalid_payload",
+		"stored flow version is not a valid flow",
 	])
 		expect(reasons).toContain(known);
 	const missing = [...reasons].filter(
