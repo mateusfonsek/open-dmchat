@@ -23,9 +23,7 @@
 //! - questions: an optional `question` on [`SendMessage`] with `on_reply`,
 //!   `on_timeout` and `on_skip` edges (a question is part of a message step);
 //! - conditions: a `condition` node (e.g. follow status) with one edge per
-//!   branch;
-//! - comment actions (like, public reply): nodes whose effects only apply to
-//!   runs started by a comment.
+//!   branch.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -47,6 +45,13 @@ pub struct Flow {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Node {
+    LikeComment {
+        next: Option<NodeId>,
+    },
+    PublicReply {
+        variants: Vec<String>,
+        next: Option<NodeId>,
+    },
     SendMessage(SendMessage),
 }
 
@@ -82,6 +87,8 @@ impl Node {
     /// Stable name of the node type, as stored in `step_execution`.
     pub fn kind(&self) -> &'static str {
         match self {
+            Node::LikeComment { .. } => "like_comment",
+            Node::PublicReply { .. } => "public_reply",
             Node::SendMessage(_) => "send_message",
         }
     }
@@ -89,12 +96,14 @@ impl Node {
     /// Every outgoing edge of the node, for validation and rewiring.
     pub fn edges_mut(&mut self) -> Vec<&mut Option<NodeId>> {
         match self {
+            Node::LikeComment { next } | Node::PublicReply { next, .. } => vec![next],
             Node::SendMessage(m) => vec![&mut m.next],
         }
     }
 
     pub fn edges(&self) -> Vec<Option<NodeId>> {
         match self {
+            Node::LikeComment { next } | Node::PublicReply { next, .. } => vec![*next],
             Node::SendMessage(m) => vec![m.next],
         }
     }
@@ -119,14 +128,24 @@ impl SendMessage {
 /// Why a flow cannot run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FlowError {
+    InvalidPublicReplies(NodeId),
     /// `start` names a node that does not exist.
     MissingStart(NodeId),
     /// An edge of `from` points to a node that does not exist.
-    DanglingEdge { from: NodeId, to: NodeId },
+    DanglingEdge {
+        from: NodeId,
+        to: NodeId,
+    },
     /// Two buttons of the flow share an id.
-    DuplicateButtonId { node: NodeId, button: Uuid },
+    DuplicateButtonId {
+        node: NodeId,
+        button: Uuid,
+    },
     /// A message the channel cannot deliver.
-    Content { node: NodeId, error: ContentError },
+    Content {
+        node: NodeId,
+        error: ContentError,
+    },
 }
 
 impl Flow {
@@ -146,6 +165,14 @@ impl Flow {
                 }
             }
             match node {
+                Node::LikeComment { .. } => {}
+                Node::PublicReply { variants, .. } => {
+                    if !(1..=3).contains(&variants.len())
+                        || variants.iter().any(|v| v.trim().is_empty())
+                    {
+                        errors.push(FlowError::InvalidPublicReplies(*id));
+                    }
+                }
                 Node::SendMessage(m) => {
                     for button in &m.buttons {
                         if !button_ids.insert(button.id) {

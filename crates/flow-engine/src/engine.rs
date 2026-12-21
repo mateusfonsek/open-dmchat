@@ -11,8 +11,6 @@
 //!   `Answer`, `Timeout` and the result of a live lookup such as the follow
 //!   status (a condition step returns an effect asking for it and is resumed
 //!   with the answer);
-//! - [`Effect`] grows like / public reply and anything else the caller must
-//!   perform;
 //! - [`ContactSnapshot`] grows the contact fields conditions and texts read.
 
 use dmchat_content::Message;
@@ -112,9 +110,19 @@ pub enum Input {
 /// Work for the caller, committed together with the new state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Effect {
+    LikeComment {
+        node: NodeId,
+    },
+    PublicReply {
+        node: NodeId,
+        variants: Vec<String>,
+    },
     /// Send `message` to the contact. How it is addressed (private reply or
     /// regular message) is the channel messaging policy's decision.
-    SendMessage { node: NodeId, message: Message },
+    SendMessage {
+        node: NodeId,
+        message: Message,
+    },
 }
 
 /// The outcome of one call.
@@ -178,6 +186,17 @@ pub fn step(
         let node = flow.nodes.get(&id).ok_or(StepError::UnknownNode(id))?;
         executed.push((id, node.kind()));
         next = match node {
+            Node::LikeComment { next } => {
+                effects.push(Effect::LikeComment { node: id });
+                *next
+            }
+            Node::PublicReply { variants, next } => {
+                effects.push(Effect::PublicReply {
+                    node: id,
+                    variants: variants.clone(),
+                });
+                *next
+            }
             Node::SendMessage(m) => {
                 effects.push(Effect::SendMessage {
                     node: id,
