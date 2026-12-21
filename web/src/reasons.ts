@@ -86,6 +86,20 @@ export const REASONS: Record<string, Record<Language, string>> = {
 		en: "This kind of message can’t be sent yet",
 		"pt-BR": "Este tipo de mensagem ainda não pode ser enviado",
 	},
+	"Instagram rejected access again after sign-in": {
+		en: "Instagram refused access again after you signed in; sign in again",
+		"pt-BR":
+			"O Instagram recusou o acesso de novo depois que você entrou; entre novamente",
+	},
+	"Account has no channel account": {
+		en: "The Account has no connected Instagram account",
+		"pt-BR": "A Conta não tem uma conta do Instagram conectada",
+	},
+	"cannot decrypt the Business connection token": {
+		en: "DMChat couldn’t read the stored Instagram access; sign in again",
+		"pt-BR":
+			"O DMChat não conseguiu ler o acesso ao Instagram salvo; entre novamente",
+	},
 	"Instagram temporarily unavailable": {
 		en: "Instagram was unavailable after several attempts",
 		"pt-BR": "O Instagram ficou indisponível após várias tentativas",
@@ -96,13 +110,14 @@ export const REASONS: Record<string, Record<Language, string>> = {
 			"O limite de envio do Instagram foi atingido após várias tentativas",
 	},
 	"delivery unknown after interrupted send": {
-		en: "The send was interrupted; it may not have been delivered",
-		"pt-BR": "O envio foi interrompido; talvez não tenha sido entregue",
+		en: "The send was interrupted after it started; Instagram may have delivered it",
+		"pt-BR":
+			"O envio foi interrompido depois de começar; o Instagram pode tê-la entregue",
 	},
 	"delivery unknown after transport error": {
-		en: "Instagram couldn’t be reached; it may not have been delivered",
+		en: "Instagram’s answer was lost; it may have delivered the message",
 		"pt-BR":
-			"Não foi possível acessar o Instagram; talvez não tenha sido entregue",
+			"A resposta do Instagram se perdeu; ele pode ter entregue a mensagem",
 	},
 	"channel account changed": {
 		en: "The Account is now connected to another Instagram account",
