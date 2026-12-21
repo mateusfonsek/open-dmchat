@@ -84,6 +84,8 @@ there is no default. CI checks variable names with
 | `MIGRATOR_DB_PASSWORD` | Self-host Compose | — | Initial password of `dmchat_migrator`. Use hex so it is safe in a URI. |
 | `APP_DB_PASSWORD` | Self-host Compose | — | Initial password of the runtime role `dmchat_app`. Use hex so it is safe in a URI. |
 | `PUBLIC_URL` | API and proxy | — | External origin, e.g. `https://app.example.com`, without path or trailing slash. Determines the OAuth callback. |
+| `PROXY_HTTP_PORT` | Self-host Compose | `80` | Host port forwarded to Caddy's HTTP listener on port 80. |
+| `PROXY_HTTPS_PORT` | Self-host Compose | `443` | HTTPS port on both the host and Caddy. Include the same port in `PUBLIC_URL` when changing it, e.g. `https://app.example.com:8443` for `8443`. |
 | `META_APP_ID` | API | — | Deployment's Meta app ID. |
 | `META_APP_SECRET` | API | — | OAuth exchange, state signing and webhook signature verification. |
 | `META_LOGIN_CONFIG_ID` | API | — | Facebook Login for Business configuration ID. |
