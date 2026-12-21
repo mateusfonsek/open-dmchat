@@ -13,6 +13,8 @@ pub struct NewRun<'a> {
     pub current_node_id: Option<Uuid>,
     pub origin_comment_id: Option<&'a str>,
     pub error: Option<&'a str>,
+    /// Visit counts of conditions (`{"<node id>": <count>}`); `None` for none.
+    pub visits: Option<&'a Value>,
 }
 
 pub async fn insert(
@@ -25,8 +27,10 @@ pub async fn insert(
     let id = Uuid::new_v4();
     sqlx::query(
         "INSERT INTO run (id, account_id, automation_id, flow_version_id, contact_id, status,
-                          current_node_id, origin_comment_id, error, created_at, updated_at, ended_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $10, CASE WHEN $11 THEN $10 END)",
+                          current_node_id, origin_comment_id, error, created_at, updated_at, ended_at,
+                          visits)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $10, CASE WHEN $11 THEN $10 END,
+                 coalesce($12, '{}'::jsonb))",
     )
     .bind(id)
     .bind(account_id)
@@ -39,6 +43,7 @@ pub async fn insert(
     .bind(run.error)
     .bind(now)
     .bind(ended)
+    .bind(run.visits)
     .execute(conn)
     .await?;
     Ok(id)
@@ -535,6 +540,7 @@ pub struct TapSource {
     pub status: String,
     pub current_node_id: Option<Uuid>,
     pub steps: i64,
+    pub visits: Value,
 }
 
 /// Lock the automation against deactivation or deletion until the tap commits.
@@ -546,7 +552,7 @@ pub async fn tap_source(
     version: Uuid,
 ) -> sqlx::Result<Option<TapSource>> {
     sqlx::query_as(
-        "SELECT r.automation_id, v.flow, r.status, r.current_node_id,
+        "SELECT r.automation_id, v.flow, r.status, r.current_node_id, r.visits,
                 (SELECT count(*) FROM step_execution s
                   WHERE s.account_id = r.account_id AND s.run_id = r.id) AS steps
            FROM automation a
@@ -565,26 +571,37 @@ pub async fn tap_source(
     .await
 }
 
+pub struct Advance<'a> {
+    pub status: &'a str,
+    pub current_node_id: Option<Uuid>,
+    pub ended: bool,
+    pub visits: &'a Value,
+    /// Why the run failed, when `status` is `failed`.
+    pub error: Option<&'a str>,
+}
+
+/// Records where a resumed run stands after a step.
 pub async fn advance(
     conn: &mut PgConnection,
     account_id: Uuid,
     run_id: Uuid,
-    status: &str,
-    node: Option<Uuid>,
-    ended: bool,
+    run: Advance<'_>,
     now: DateTime<Utc>,
 ) -> sqlx::Result<()> {
     sqlx::query(
         "UPDATE run SET status = $3, current_node_id = $4, wait_seq = wait_seq + 1,
-                        updated_at = $5, ended_at = CASE WHEN $6 THEN $5 END
+                        updated_at = $5, ended_at = CASE WHEN $6 THEN $5 END, visits = $7,
+                        error = coalesce($8, error)
           WHERE account_id = $1 AND id = $2",
     )
     .bind(account_id)
     .bind(run_id)
-    .bind(status)
-    .bind(node)
+    .bind(run.status)
+    .bind(run.current_node_id)
     .bind(now)
-    .bind(ended)
+    .bind(run.ended)
+    .bind(run.visits)
+    .bind(run.error)
     .execute(conn)
     .await?;
     Ok(())

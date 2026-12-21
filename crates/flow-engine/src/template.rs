@@ -151,6 +151,9 @@ pub enum TemplateNodeKind {
         buttons: Bound<Vec<flow::Button<Bound<String>>>>,
         next: Option<NodeId>,
     },
+    /// A literal condition. It has no single `next`: a condition removed by a
+    /// toggle continues at its `skipTo`.
+    Condition(flow::Condition),
 }
 
 fn no_buttons() -> Bound<Vec<flow::Button<Bound<String>>>> {
@@ -164,10 +167,14 @@ impl TemplateNodeKind {
             Self::LikeComment { next }
             | Self::PublicReply { next, .. }
             | Self::SendMessage { next, .. } => *next,
+            Self::Condition(_) => None,
         }
     }
 
     fn edges(&self) -> Vec<Option<NodeId>> {
+        if let Self::Condition(condition) = self {
+            return condition.edges();
+        }
         let mut edges = vec![self.next()];
         if let Self::SendMessage {
             buttons: Bound::Literal(items),
@@ -445,6 +452,18 @@ impl Template {
             }
             match &node.kind {
                 TemplateNodeKind::LikeComment { .. } => {}
+                TemplateNodeKind::Condition(condition) => {
+                    if node.enabled_when.is_some() && node.skip_to.is_none() {
+                        errors.push(format!("{place}: a toggled condition needs skipTo"));
+                    }
+                    if condition
+                        .visit_limit
+                        .as_ref()
+                        .is_some_and(|l| l.max_visits == 0)
+                    {
+                        errors.push(format!("{place}: visit limit allows no visit"));
+                    }
+                }
                 TemplateNodeKind::PublicReply { variants, .. } => {
                     if let Bound::Answer { answer } = variants {
                         self.check_binding(answer, AnswerType::TextList, &place, &mut errors);
@@ -630,6 +649,7 @@ pub fn render(
                 buttons,
                 next,
             } => resolve_message(template, answers, *id, text, buttons, *next, &mut errors),
+            TemplateNodeKind::Condition(condition) => Node::Condition(condition.clone()),
         };
         for edge in resolved.edges_mut() {
             *edge = rewire(*edge);

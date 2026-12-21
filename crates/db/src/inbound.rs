@@ -189,3 +189,28 @@ pub async fn mark_message(
         .await?;
     Ok(())
 }
+
+/// What a tap did: `continued_run` or `started_run` with the run, or
+/// `recorded` with the reason it was held back (`paused`,
+/// `max_runs_per_hour`, `inactive_automation`, `invalid_payload`).
+pub async fn record_tap(
+    conn: &mut PgConnection,
+    account_id: Uuid,
+    id: Uuid,
+    status: &str,
+    run_id: Option<Uuid>,
+    hold_reason: Option<&str>,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE message_event SET status = $3, run_id = $4, hold_reason = $5
+          WHERE account_id = $1 AND id = $2",
+    )
+    .bind(account_id)
+    .bind(id)
+    .bind(status)
+    .bind(run_id)
+    .bind(hold_reason)
+    .execute(conn)
+    .await?;
+    Ok(())
+}

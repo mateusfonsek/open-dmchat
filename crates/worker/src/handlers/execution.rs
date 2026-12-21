@@ -80,6 +80,8 @@ pub(super) async fn apply(
     let mut private_reply_used = false;
     for (index, effect) in step.effects.iter().enumerate() {
         let (node, kind, comment_id, content) = match effect {
+            // Resolved by `lookup::drive` before the step reaches here.
+            Effect::LookUp { .. } => continue,
             Effect::LikeComment { node } => (
                 *node,
                 "like",

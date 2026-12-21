@@ -24,12 +24,16 @@ use dmchat_db::{
     inbound::{self, CommentEvent},
     run::{self, NewRun},
 };
-use dmchat_flow_engine::{ContactSnapshot, Flow, FlowOrigin, Input, RunState, step};
+use dmchat_flow_engine::{ContactSnapshot, Flow, FlowOrigin, Input, RunState};
 use dmchat_jobs::Job;
 use sqlx::PgConnection;
 use uuid::Uuid;
 
-use super::{execution, routing};
+use super::{
+    execution,
+    lookup::{self, Driven, Subject},
+    routing,
+};
 use crate::{Outcome, WorkerContext};
 
 /// How long to wait before retrying when the contact's lock is taken.
@@ -98,16 +102,23 @@ pub async fn handle(ctx: &WorkerContext, conn: &mut PgConnection, job: &Job) -> 
                 .find(|(t, _)| *t == trigger_id)
                 .map(|(_, v)| *v)
                 .context("routed to an unknown trigger")?;
-            let run_id = start_run(
+            let started = start_run(
                 ctx,
                 conn,
-                account_id,
-                automation_id,
-                flow_version_id,
-                &comment,
-                &state.policy,
+                Start {
+                    account_id,
+                    automation_id,
+                    flow_version_id,
+                    comment: &comment,
+                    policy: &state.policy,
+                    can_retry: job.attempts + 1 < job.max_attempts,
+                },
             )
             .await?;
+            let run_id = match started {
+                Started::Run(run_id) => run_id,
+                Started::Retry(reason) => return Ok(Outcome::Retry(reason)),
+            };
             inbound::mark_comment(conn, account_id, id, "started_run", run_id).await?;
         }
     }
@@ -135,22 +146,41 @@ fn live_trigger(row: CommentTriggerRow) -> Option<LiveTrigger> {
     })
 }
 
+struct Start<'a> {
+    account_id: Uuid,
+    automation_id: Uuid,
+    flow_version_id: Uuid,
+    comment: &'a CommentEvent,
+    policy: &'a Policy,
+    can_retry: bool,
+}
+
+enum Started {
+    /// The run, or `None` when its flow version is gone.
+    Run(Option<Uuid>),
+    /// A live lookup failed temporarily: retry the job. Nothing was written.
+    Retry(&'static str),
+}
+
 /// Starts a run of `flow_version_id`, the version the matching trigger was
 /// published with, for the comment's contact.
 async fn start_run(
     ctx: &WorkerContext,
     conn: &mut PgConnection,
-    account_id: Uuid,
-    automation_id: Uuid,
-    flow_version_id: Uuid,
-    comment: &CommentEvent,
-    policy: &Policy,
-) -> Result<Option<Uuid>> {
+    start: Start<'_>,
+) -> Result<Started> {
+    let Start {
+        account_id,
+        automation_id,
+        flow_version_id,
+        comment,
+        policy,
+        can_retry,
+    } = start;
     let now = ctx.clock.now();
     let Some(flow) = automation::flow_version(conn, account_id, flow_version_id).await? else {
-        return Ok(None);
+        return Ok(Started::Run(None));
     };
-    execution::supersede(conn, account_id, comment.contact_id, now).await?;
     let identity = contact::identity(
         conn,
         account_id,
@@ -162,15 +192,43 @@ async fn start_run(
     let snapshot = ContactSnapshot {
         username: identity.1,
     };
-    let outcome = serde_json::from_value::<Flow>(flow)
+    let flow = serde_json::from_value::<Flow>(flow)
         .context("stored flow version is not a valid flow")
         .and_then(|flow| {
             flow.validate(FlowOrigin::Comment)
                 .map_err(|errors| anyhow::anyhow!("invalid comment flow: {errors:?}"))?;
-            Ok(step(&flow, &RunState::new(), &snapshot, Input::Start)?)
+            Ok(flow)
         });
-    let step = match outcome {
-        Ok(step) => step,
+    let outcome = match flow {
+        Ok(flow) => {
+            let subject = Subject {
+                account_id,
+                contact_id: comment.contact_id,
+                channel_account_id: comment.channel_account_id,
+                can_retry,
+            };
+            match lookup::drive(
+                ctx,
+                conn,
+                &subject,
+                &flow,
+                &RunState::new(),
+                &snapshot,
+                Input::Start,
+            )
+            .await?
+            {
+                Ok(Driven::Retry(reason)) => return Ok(Started::Retry(reason)),
+                Ok(Driven::Done { step, failure }) => Ok((step, failure)),
+                Err(error) => Err(anyhow::Error::from(error)),
+            }
+        }
+        Err(error) => Err(error),
+    };
+    // The newer run always wins (ADR-0003).
+    execution::supersede(conn, account_id, comment.contact_id, now).await?;
+    let (step, failure) = match outcome {
+        Ok(outcome) => outcome,
         Err(error) => {
             tracing::error!(%automation_id, error = %format!("{error:#}"), "run failed to start");
             let run_id = run::insert(
@@ -184,14 +242,16 @@ async fn start_run(
                     current_node_id: None,
                     origin_comment_id: Some(&comment.comment_id),
                     error: Some(&format!("{error:#}")),
+                    visits: None,
                 },
                 true,
                 now,
             )
             .await?;
-            return Ok(Some(run_id));
+            return Ok(Started::Run(Some(run_id)));
         }
     };
+    let visits = lookup::visits_to_json(&step.state.visits);
     let run_id = run::insert(
         conn,
         account_id,
@@ -202,7 +262,8 @@ async fn start_run(
             status: step.state.status.as_str(),
             current_node_id: step.state.current_node,
             origin_comment_id: Some(&comment.comment_id),
-            error: None,
+            error: failure,
+            visits: Some(&visits),
         },
         !step.state.status.is_active(),
         now,
@@ -224,5 +285,5 @@ async fn start_run(
         step,
     )
     .await?;
-    Ok(Some(run_id))
+    Ok(Started::Run(Some(run_id)))
 }

@@ -106,7 +106,30 @@
           "id": "abec1000-2153-42cb-a393-ef50d883915a",
           "type": "postback",
           "title": { "answer": "welcome_button_title" },
+          "next": "7d907ae1-5cf9-426c-ad2c-7c6b46c5cadb"
+        }],
+        "next": null
+      },
+      "7d907ae1-5cf9-426c-ad2c-7c6b46c5cadb": {
+        "type": "condition",
+        "enabledWhen": "ask_to_follow",
+        "skipTo": "4f6b8a0e-2d1c-4c8e-9a51-6c3e2b7d9f10",
+        "rules": [{
+          "when": { "fact": "follow_status", "operator": "is", "value": "yes" },
           "next": "4f6b8a0e-2d1c-4c8e-9a51-6c3e2b7d9f10"
+        }],
+        "else": "1b6f3909-f0b7-4e34-b9bb-d335a58bf2e8",
+        "visit_limit": { "max_visits": 3, "next": "4f6b8a0e-2d1c-4c8e-9a51-6c3e2b7d9f10" }
+      },
+      "1b6f3909-f0b7-4e34-b9bb-d335a58bf2e8": {
+        "type": "send_message",
+        "enabledWhen": "ask_to_follow",
+        "text": { "answer": "follow_text" },
+        "buttons": [{
+          "id": "21bab48e-53dd-41c2-b359-dbd862d407cd",
+          "type": "postback",
+          "title": { "answer": "follow_button_title" },
+          "next": "7d907ae1-5cf9-426c-ad2c-7c6b46c5cadb"
         }],
         "next": null
       },

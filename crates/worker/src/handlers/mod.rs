@@ -4,6 +4,7 @@
 //! commits it together with the job's state change.
 
 mod execution;
+mod lookup;
 mod process_comment;
 mod process_message;
 mod process_raw_event;
