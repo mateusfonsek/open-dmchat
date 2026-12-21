@@ -48,6 +48,10 @@ export const messages = {
 		publicActions: "Before sending the DM",
 		likeComment: "Like the comment",
 		publicReply: "Reply publicly",
+		welcome: "Welcome message",
+		welcomeToggle: "Send a welcome message first",
+		welcomeTitle: "Welcome button title",
+		sendAfterTap: "Send the link when the contact taps the button",
 		variantsHint:
 			"Write up to three replies. One is picked at random for each comment.",
 		variant: "Reply",
@@ -158,6 +162,10 @@ export const messages = {
 		publicActions: "Antes de enviar a DM",
 		likeComment: "Curtir o comentário",
 		publicReply: "Responder publicamente",
+		welcome: "Mensagem de boas-vindas",
+		welcomeToggle: "Enviar uma mensagem de boas-vindas antes",
+		welcomeTitle: "Título do botão de boas-vindas",
+		sendAfterTap: "Enviar o link quando o contato tocar no botão",
 		variantsHint:
 			"Escreva até três respostas. Uma delas será sorteada para cada comentário.",
 		variant: "Resposta",

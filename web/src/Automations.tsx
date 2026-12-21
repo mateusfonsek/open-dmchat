@@ -18,6 +18,7 @@ import type { Language, Texts } from "./i18n";
 import {
 	describe,
 	errorsFor,
+	chars,
 	LIMITS,
 	type LinkAnswers,
 	parseKeywords,
@@ -568,7 +569,68 @@ function Editor({
 			</fieldset>
 
 			<fieldset disabled={busy}>
-				<legend>{t.sendLink}</legend>
+				<legend>{t.welcome}</legend>
+				<div className="choices">
+					<label>
+						<input
+							type="checkbox"
+							checked={toggles.welcome_message ?? false}
+							onChange={(e) => {
+								setToggles({ ...toggles, welcome_message: e.target.checked });
+								setNotice(undefined);
+							}}
+						/>
+						{t.welcomeToggle}
+					</label>
+				</div>
+				{toggles.welcome_message && (
+					<>
+						<div className="field">
+							<label className="stack" htmlFor="welcome_text">
+								{t.welcome}
+							</label>
+							<textarea
+								id="welcome_text"
+								rows={3}
+								value={answers.welcome_text ?? ""}
+								aria-invalid={errorsFor(errors, "welcome_text").length > 0}
+								aria-describedby="welcome_text-count"
+								onChange={(e) => change({ welcome_text: e.target.value })}
+							/>
+							<small id="welcome_text-count">
+								{chars(answers.welcome_text ?? "")}/{LIMITS.buttonTextChars}
+							</small>
+							<Errors errors={errorsFor(errors, "welcome_text")} t={t} />
+						</div>
+						<div className="field">
+							<label className="stack" htmlFor="welcome_button_title">
+								{t.welcomeTitle}
+							</label>
+							<input
+								id="welcome_button_title"
+								value={answers.welcome_button_title ?? ""}
+								aria-invalid={
+									errorsFor(errors, "welcome_button_title").length > 0
+								}
+								aria-describedby="welcome_button_title-count"
+								onChange={(e) =>
+									change({ welcome_button_title: e.target.value })
+								}
+							/>
+							<small id="welcome_button_title-count">
+								{chars(answers.welcome_button_title ?? "")}/
+								{LIMITS.buttonTitleChars}
+							</small>
+							<Errors
+								errors={errorsFor(errors, "welcome_button_title")}
+								t={t}
+							/>
+						</div>
+					</>
+				)}
+			</fieldset>
+			<fieldset disabled={busy}>
+				<legend>{toggles.welcome_message ? t.sendAfterTap : t.sendLink}</legend>
 				<p className="hint">{t.sendLinkHint}</p>
 				<div className="field">
 					<label className="stack" htmlFor="link_text">
