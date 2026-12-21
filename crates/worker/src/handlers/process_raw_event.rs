@@ -35,8 +35,8 @@ pub async fn handle(ctx: &WorkerContext, conn: &mut PgConnection, job: &Job) -> 
         .and_then(|v| v.as_i64())
         .context("payload has no raw_event_id")?;
 
-    // Row lock: a second handler of the same delivery waits, then sees it handled.
-    let Some(event) = raw_event::find_for_update(&mut *conn, raw_event_id).await? else {
+    let destination = job.payload.get("destination").and_then(|v| v.as_str());
+    let Some(event) = raw_event::find(&mut *conn, raw_event_id).await? else {
         tracing::warn!(raw_event_id, "raw event no longer exists");
         return Ok(Outcome::Done);
     };
@@ -63,6 +63,9 @@ pub async fn handle(ctx: &WorkerContext, conn: &mut PgConnection, job: &Job) -> 
 
     let mut routed = 0;
     for entry in &entries {
+        if destination.is_some_and(|id| id != entry.channel_account_id) {
+            continue;
+        }
         let route = account::find_route(
             &mut *conn,
             ChannelKind::Instagram.as_str(),
@@ -87,12 +90,7 @@ pub async fn handle(ctx: &WorkerContext, conn: &mut PgConnection, job: &Job) -> 
         }
     }
 
-    let status = if routed > 0 {
-        RawEventStatus::Processed
-    } else {
-        RawEventStatus::Dropped
-    };
-    raw_event::mark(&mut *conn, raw_event_id, status, ctx.clock.now()).await?;
+    raw_event::finish_dispatch(conn, raw_event_id, routed > 0, ctx.clock.now()).await?;
     Ok(Outcome::Done)
 }
 

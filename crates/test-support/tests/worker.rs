@@ -56,6 +56,7 @@ async fn system_claim_survives_enqueue_and_worker_finishes_account_job(pool: PgP
         "instagram",
         &fixtures::comment(IG_ACCOUNT, "c1", "link"),
         now,
+        1,
     )
     .await
     .unwrap();

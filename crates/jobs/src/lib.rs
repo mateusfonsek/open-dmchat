@@ -20,5 +20,5 @@ pub use clock::{Clock, SystemClock};
 pub use lock::{contact_partition_key, try_lock_partition};
 pub use queue::{
     Job, JobError, JobStatus, MAX_ATTEMPTS, NewJob, backoff, claim, complete, enqueue,
-    enqueue_for_account, ensure_scheduled, fail, find, reschedule, run_again_at,
+    enqueue_for_account, ensure_scheduled, fail, find, lock_claim, reschedule, run_again_at,
 };

@@ -4,12 +4,22 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 
+pub const DEFAULT_SEND_INTERVAL: chrono::Duration = chrono::Duration::seconds(5);
+/// Meta's rate limits use rolling windows of up to an hour.
+pub const DEFAULT_THROTTLE_BUDGET: chrono::Duration = chrono::Duration::hours(1);
+
 #[derive(Clone)]
 pub struct WorkerConfig {
     /// `DATABASE_URL`.
     pub database_url: String,
     /// `WORKER_POLL_INTERVAL_MS`, default 1000: pause when the queue is empty.
     pub poll_interval: Duration,
+    /// `INSTAGRAM_SEND_INTERVAL_MS`, default 5000: pause between sends of
+    /// one Instagram account.
+    pub send_interval: chrono::Duration,
+    /// `INSTAGRAM_THROTTLE_BUDGET_SECS`, default 3600: how long a throttled
+    /// message keeps backing off before it fails.
+    pub throttle_budget: chrono::Duration,
     /// `TOKEN_ENCRYPTION_KEY` (32 hex-encoded bytes), shared with the api.
     pub token_key: dmchat_db::token::TokenKey,
 }
@@ -19,6 +29,8 @@ impl std::fmt::Debug for WorkerConfig {
         f.debug_struct("WorkerConfig")
             .field("database_url", &"***")
             .field("poll_interval", &self.poll_interval)
+            .field("send_interval", &self.send_interval)
+            .field("throttle_budget", &self.throttle_budget)
             .field("token_key", &"***")
             .finish()
     }
@@ -32,6 +44,30 @@ impl WorkerConfig {
                 .context("WORKER_POLL_INTERVAL_MS must be a number of milliseconds")?,
             None => 1000,
         };
+        let send_interval = match optional("INSTAGRAM_SEND_INTERVAL_MS") {
+            Some(value) => chrono::Duration::milliseconds(
+                value
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|ms| *ms > 0)
+                    .context(
+                        "INSTAGRAM_SEND_INTERVAL_MS must be a positive number of milliseconds",
+                    )?
+                    .into(),
+            ),
+            None => DEFAULT_SEND_INTERVAL,
+        };
+        let throttle_budget = match optional("INSTAGRAM_THROTTLE_BUDGET_SECS") {
+            Some(value) => chrono::Duration::seconds(
+                value
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|secs| *secs > 0)
+                    .context("INSTAGRAM_THROTTLE_BUDGET_SECS must be a positive number of seconds")?
+                    .into(),
+            ),
+            None => DEFAULT_THROTTLE_BUDGET,
+        };
         let mut key = [0; 32];
         hex::decode_to_slice(
             optional("TOKEN_ENCRYPTION_KEY")
@@ -43,6 +79,8 @@ impl WorkerConfig {
             token_key: dmchat_db::token::TokenKey::new(key),
             database_url: optional("DATABASE_URL")
                 .context("environment variable DATABASE_URL is required")?,
+            send_interval,
+            throttle_budget,
             poll_interval: Duration::from_millis(poll_ms),
         })
     }

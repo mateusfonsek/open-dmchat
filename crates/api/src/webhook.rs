@@ -1,6 +1,6 @@
 //! Meta webhook endpoint (ADR-0009): verify, store, enqueue, answer 200.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use axum::{
     body::Bytes,
@@ -8,7 +8,7 @@ use axum::{
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
 };
-use dmchat_channel_instagram::signature;
+use dmchat_channel_instagram::{signature, webhook};
 use dmchat_channel_sdk::ChannelKind;
 use dmchat_jobs::{NewJob, kind};
 use serde_json::{Value, json};
@@ -68,20 +68,36 @@ pub async fn ingest(State(state): State<AppState>, headers: HeaderMap, body: Byt
 async fn store(state: &AppState, payload: &Value) -> sqlx::Result<i64> {
     let now = state.clock.now();
     let mut tx = state.pool.begin().await?;
-    let raw_event_id =
-        dmchat_db::raw_event::insert(&mut *tx, ChannelKind::Instagram.as_str(), payload, now)
-            .await?;
-    dmchat_jobs::enqueue(
-        &mut tx,
-        NewJob::system(
-            kind::PROCESS_RAW_EVENT,
-            json!({ "raw_event_id": raw_event_id }),
-            now,
-        )
-        .partition(kind::INBOUND_PARTITION),
+    // Acquire enqueue locks in a stable order even for reversed batches.
+    // Leave routing and event parsing to the worker.
+    let mut destinations: BTreeSet<_> = webhook::entries(payload)
+        .unwrap_or_default()
+        .into_iter()
+        .flatten()
+        .map(|entry| Some(entry.channel_account_id))
+        .collect();
+    if destinations.is_empty() {
+        destinations.insert(None);
+    }
+    let raw_event_id = dmchat_db::raw_event::insert(
+        &mut *tx,
+        ChannelKind::Instagram.as_str(),
+        payload,
         now,
+        destinations.len() as i32,
     )
     .await?;
+    for destination in destinations {
+        let mut job = NewJob::system(
+            kind::PROCESS_RAW_EVENT,
+            json!({ "raw_event_id": raw_event_id, "destination": destination }),
+            now,
+        );
+        if let Some(id) = destination {
+            job = job.partition(format!("inbound:instagram:{id}"));
+        }
+        dmchat_jobs::enqueue(&mut tx, job, now).await?;
+    }
     tx.commit().await?;
     Ok(raw_event_id)
 }

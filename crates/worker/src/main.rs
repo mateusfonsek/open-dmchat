@@ -32,6 +32,8 @@ async fn main() -> Result<()> {
         pool,
         clock: Arc::new(SystemClock),
         graph: Arc::new(HttpGraphApi::default()),
+        send_interval: config.send_interval,
+        throttle_budget: config.throttle_budget,
         token_key: config.token_key.clone(),
     };
     tracing::info!("worker started");

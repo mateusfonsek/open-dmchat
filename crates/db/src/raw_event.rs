@@ -77,13 +77,14 @@ pub async fn insert<'e>(
     channel: &str,
     payload: &Value,
     received_at: DateTime<Utc>,
+    dispatches: i32,
 ) -> sqlx::Result<i64> {
     sqlx::query_scalar(
-        "INSERT INTO raw_event (channel, payload, received_at) VALUES ($1, $2, $3) RETURNING id",
+        "INSERT INTO raw_event (channel, payload, received_at, remaining_dispatches) VALUES ($1, $2, $3, $4) RETURNING id",
     )
     .bind(channel)
     .bind(payload)
-    .bind(received_at)
+    .bind(received_at).bind(dispatches)
     .fetch_one(executor)
     .await
 }
@@ -97,21 +98,6 @@ pub async fn find<'e>(executor: impl PgExecutor<'e>, id: i64) -> sqlx::Result<Op
     Ok(row.map(Into::into))
 }
 
-/// Loads a raw event and locks its row until the transaction ends, so two
-/// handlers of the same delivery never both see it pending.
-pub async fn find_for_update<'e>(
-    executor: impl PgExecutor<'e>,
-    id: i64,
-) -> sqlx::Result<Option<RawEvent>> {
-    let row: Option<Row> = sqlx::query_as(&format!(
-        "SELECT {COLUMNS} FROM raw_event WHERE id = $1 FOR UPDATE"
-    ))
-    .bind(id)
-    .fetch_optional(executor)
-    .await?;
-    Ok(row.map(Into::into))
-}
-
 /// All raw events, oldest first. Meant for tests and debugging tools.
 pub async fn list<'e>(executor: impl PgExecutor<'e>) -> sqlx::Result<Vec<RawEvent>> {
     let rows: Vec<Row> = sqlx::query_as(&format!("SELECT {COLUMNS} FROM raw_event ORDER BY id"))
@@ -120,19 +106,28 @@ pub async fn list<'e>(executor: impl PgExecutor<'e>) -> sqlx::Result<Vec<RawEven
     Ok(rows.into_iter().map(Into::into).collect())
 }
 
-/// Records the outcome of processing.
-pub async fn mark<'e>(
+/// Aggregate concurrent destinations only at commit, after the per-Account
+/// work. The worker commits this update together with completion of the claim.
+pub async fn finish_dispatch<'e>(
     executor: impl PgExecutor<'e>,
     id: i64,
-    status: RawEventStatus,
+    routed: bool,
     at: DateTime<Utc>,
 ) -> sqlx::Result<()> {
-    sqlx::query("UPDATE raw_event SET status = $2, processed_at = $3 WHERE id = $1")
-        .bind(id)
-        .bind(status.as_str())
-        .bind(at)
-        .execute(executor)
-        .await?;
+    sqlx::query(
+        "UPDATE raw_event SET
+        remaining_dispatches = remaining_dispatches - 1,
+        any_routed = any_routed OR $2,
+        status = CASE WHEN remaining_dispatches > 1 THEN 'pending'
+                      WHEN any_routed OR $2 THEN 'processed' ELSE 'dropped' END,
+        processed_at = CASE WHEN remaining_dispatches = 1 THEN $3 END
+        WHERE id = $1 AND status = 'pending'",
+    )
+    .bind(id)
+    .bind(routed)
+    .bind(at)
+    .execute(executor)
+    .await?;
     Ok(())
 }
 

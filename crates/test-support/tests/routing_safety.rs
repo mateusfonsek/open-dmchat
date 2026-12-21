@@ -275,6 +275,9 @@ async fn only_the_most_specific_automation_runs(pool: PgPool) {
             .by(OTHER_CONTACT),
     )
     .await;
+    // Sends of one Instagram account are paced.
+    app.advance(Duration::seconds(5));
+    app.drain_jobs().await;
 
     let texts: Vec<String> = sends(&app).iter().map(sent_text).collect();
     assert_eq!(texts, ["Specific post", "Newest any post"]);
@@ -665,6 +668,9 @@ async fn a_contacts_events_are_handled_in_arrival_order(pool: PgPool) {
     // have been its echo); the first contact's later comment waited behind it.
     app.advance(Duration::seconds(2));
     app.drain_jobs().await;
+    // The third contact's reply is paced behind the first.
+    app.advance(Duration::seconds(5));
+    app.drain_jobs().await;
 
     // The first contact: answered, then paused, so their later comment is
     // held. The third contact is answered.
@@ -728,7 +734,7 @@ async fn a_busy_contact_does_not_hold_back_other_contacts(pool: PgPool) {
 
     // Once the lock is released, the busy contact's comment is handled.
     holder.rollback().await.unwrap();
-    app.advance(Duration::seconds(1));
+    app.advance(Duration::seconds(5));
     app.drain_jobs().await;
     assert_eq!(sends(&app).len(), 2);
 }

@@ -89,6 +89,9 @@ pub enum GraphError {
         subcode: Option<i64>,
         message: String,
     },
+    /// Request construction or connection setup failed before transmission.
+    #[error("graph request was not sent")]
+    NotSent,
     /// The call did not produce a Meta answer (network, timeout, bad body).
     /// The message never contains the URL, query or token.
     #[error("graph transport error: {0}")]
@@ -143,7 +146,11 @@ struct ErrorBody {
 /// Describes a transport failure without the request URL, whose query may
 /// carry sensitive values.
 fn transport_error(error: reqwest::Error) -> GraphError {
-    GraphError::Transport(error.without_url().to_string())
+    if error.is_connect() || error.is_builder() {
+        GraphError::NotSent
+    } else {
+        GraphError::Transport(error.without_url().to_string())
+    }
 }
 
 #[async_trait]
@@ -166,18 +173,28 @@ impl GraphApi for HttpGraphApi {
         }
         let response = builder.send().await.map_err(transport_error)?;
         let status = response.status();
-        let body: Value = response.json().await.map_err(transport_error)?;
+        let body = response.json::<Value>().await;
         if status.is_success() {
-            return Ok(body);
+            return body.map_err(transport_error);
         }
-        match serde_json::from_value::<ErrorEnvelope>(body) {
-            Ok(ErrorEnvelope { error }) => Err(GraphError::Api {
+        match body
+            .ok()
+            .and_then(|body| serde_json::from_value::<ErrorEnvelope>(body).ok())
+        {
+            Some(ErrorEnvelope { error }) => Err(GraphError::Api {
                 http_status: status.as_u16(),
                 code: error.code,
                 subcode: error.error_subcode,
                 message: error.message,
             }),
-            Err(_) => Err(GraphError::Transport(format!(
+            // Gateways may return HTML or an empty body on overload.
+            None if status.is_server_error() || status.as_u16() == 429 => Err(GraphError::Api {
+                http_status: status.as_u16(),
+                code: 0,
+                subcode: None,
+                message: String::new(),
+            }),
+            None => Err(GraphError::Transport(format!(
                 "unexpected http {status} without a Graph error body"
             ))),
         }
@@ -209,7 +226,7 @@ mod tests {
         // Nothing listens on port 1: the connection is refused.
         let api = HttpGraphApi::new(format!("http://127.0.0.1:1/{SENTINEL}"));
         let error = api.call(request()).await.unwrap_err();
-        assert!(matches!(error, GraphError::Transport(_)), "{error:?}");
+        assert!(matches!(error, GraphError::NotSent), "{error:?}");
         assert!(!error.to_string().contains(SENTINEL), "{error}");
         assert!(!format!("{error:?}").contains(SENTINEL), "{error:?}");
     }

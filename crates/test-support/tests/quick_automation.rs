@@ -112,6 +112,14 @@ async fn comment(app: &TestApp, ig: &str, comment: Comment) {
     app.drain_jobs().await;
 }
 
+/// Lets paced sends (one per interval per Instagram account) go out.
+async fn deliver_paced(app: &TestApp) {
+    for _ in 0..12 {
+        app.advance(Duration::seconds(5));
+        app.drain_jobs().await;
+    }
+}
+
 fn sends(app: &TestApp, ig: &str) -> Vec<GraphRequest> {
     app.graph
         .calls_to(GraphMethod::Post, &format!("/{ig}/messages"))
@@ -148,8 +156,12 @@ async fn only_public_replies_share_the_root_of_a_thread(pool: PgPool) {
     let app = TestApp::new(pool).await;
     let owner = owner(&app, "portfolio", IG).await;
     live_public_actions(&app, &owner).await;
+    // Deliver the first run before the same contact's next comment
+    // supersedes whatever it still has queued.
     comment(&app, IG, Comment::new("root", "link")).await;
+    deliver_paced(&app).await;
     comment(&app, IG, Comment::new("child", "link").reply_to("root")).await;
+    deliver_paced(&app).await;
     assert_eq!(
         app.graph.calls_to(GraphMethod::Post, "/root/replies").len(),
         2
@@ -185,6 +197,7 @@ async fn like_and_public_reply_precede_private_reply_and_never_loop(pool: PgPool
     for _ in 0..2 {
         comment(&app, IG, Comment::new("c2", "link").reply_to("parent")).await;
     }
+    deliver_paced(&app).await;
     let calls = app.graph.calls();
     let actions = &calls[before..];
     assert_eq!(actions.len(), 3);
@@ -252,6 +265,7 @@ async fn private_reply_waits_for_a_retried_public_reply_without_a_like(pool: PgP
     assert!(sends(&app, IG).is_empty());
     app.advance(Duration::minutes(1));
     app.drain_jobs().await;
+    deliver_paced(&app).await;
     let calls = app.graph.calls();
     let actions = &calls[before..];
     assert_eq!(actions.len(), 3);
@@ -400,6 +414,8 @@ async fn any_post_scope_matches_comments_on_every_post(pool: PgPool) {
     )
     .await;
 
+    app.advance(Duration::seconds(5));
+    app.drain_jobs().await;
     let recipients: Vec<Value> = sends(&app, IG)
         .into_iter()
         .map(|r| r.body.unwrap()["recipient"].clone())
@@ -448,6 +464,8 @@ async fn a_new_comment_from_the_same_contact_gets_its_own_private_reply(pool: Pg
     comment(&app, IG, Comment::new("18000000000000001", "link")).await;
     comment(&app, IG, Comment::new("18000000000000002", "link again")).await;
 
+    app.advance(Duration::seconds(5));
+    app.drain_jobs().await;
     assert_eq!(sends(&app, IG).len(), 2);
 }
 
@@ -605,6 +623,8 @@ async fn saving_keeps_a_draft_and_only_activate_makes_it_live(pool: PgPool) {
     assert_eq!(edited["live_version"], 1);
     comment(&app, IG, Comment::new("18000000000000003", "guide")).await;
     comment(&app, IG, Comment::new("18000000000000004", "link")).await;
+    app.advance(Duration::seconds(5));
+    app.drain_jobs().await;
     let recipients: Vec<Value> = sends(&app, IG)
         .into_iter()
         .map(|r| r.body.unwrap()["recipient"]["comment_id"].clone())
@@ -685,6 +705,8 @@ async fn a_used_private_reply_is_recorded_and_temporary_errors_are_retried(pool:
 
     comment(&app, IG, Comment::new("18000000000000001", "link")).await;
     comment(&app, IG, Comment::new("18000000000000002", "link")).await;
+    app.advance(Duration::seconds(5));
+    app.drain_jobs().await;
     assert_eq!(sends(&app, IG).len(), 2);
     app.advance(Duration::minutes(1));
     app.drain_jobs().await;
@@ -1033,8 +1055,9 @@ async fn queued_comments(app: &TestApp, account: Uuid) -> Vec<(String, String)> 
     sqlx::query_as(
         "SELECT c.comment_id, j.partition_key FROM job j
            JOIN comment_event c ON c.id = (j.payload->>'comment_event_id')::uuid
-          WHERE j.kind = 'process_comment' ORDER BY j.id",
+          WHERE j.kind = 'process_comment' AND j.account_id = $1 ORDER BY j.id",
     )
+    .bind(account)
     .fetch_all(&mut *tx)
     .await
     .unwrap()
@@ -1119,6 +1142,7 @@ async fn two_workers_on_reverse_order_batches_neither_deadlock_nor_reorder(pool:
         .flat_map(|r| ["a", "b", "c", "d"].map(|p| format!("{p}{r}")))
         .collect();
     assert_eq!(ids, expected);
+    deliver_paced(&app).await;
     // Every comment got its run; a reply still queued when the same contact's
     // next run started was withdrawn (superseded, ADR-0003), and each
     // contact's last comment was answered.
@@ -1175,4 +1199,582 @@ async fn a_late_duplicate_does_not_change_the_contact(pool: PgPool) {
     .unwrap();
     assert_eq!(username, "new_name");
     assert_eq!(last_inbound, newer_at);
+}
+
+#[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
+async fn dispatch_backoff_only_blocks_the_affected_instagram_account(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let a = owner(&app, "a", IG).await;
+    let b = owner(&app, "b", OTHER_IG).await;
+    app.drain_jobs().await;
+    app.post_webhook(&fixtures::comment(IG, "first", "link"))
+        .await;
+    let first = dmchat_jobs::claim(&app.pool, app.clock_now(), dmchat_worker::LEASE)
+        .await
+        .unwrap()
+        .unwrap();
+    dmchat_jobs::fail(&app.pool, &first, "dispatch failed", app.clock_now())
+        .await
+        .unwrap();
+
+    app.post_webhook(&fixtures::delivery(vec![
+        fixtures::comment_entry(IG, "second", "link"),
+        fixtures::comment_entry(OTHER_IG, "independent", "link"),
+    ]))
+    .await;
+    app.post_webhook(&fixtures::comment(OTHER_IG, "later", "link"))
+        .await;
+    app.drain_jobs().await;
+    assert!(queued_comments(&app, a.account).await.is_empty());
+    let ids = |rows: Vec<(String, String)>| rows.into_iter().map(|row| row.0).collect::<Vec<_>>();
+    assert_eq!(
+        ids(queued_comments(&app, b.account).await),
+        ["independent", "later"]
+    );
+    app.advance(Duration::seconds(10));
+    app.drain_jobs().await;
+    assert_eq!(
+        ids(queued_comments(&app, a.account).await),
+        ["first", "second"]
+    );
+}
+
+#[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
+async fn losing_the_send_result_never_repeats_the_graph_call(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let owner = owner(&app, "portfolio", IG).await;
+    live_automation(&app, &owner, json!({})).await;
+    // Abort the transaction after Graph accepts the request. The reservation
+    // must survive even though the success and job completion roll back.
+    sqlx::raw_sql(
+        "CREATE FUNCTION lose_result() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN RAISE EXCEPTION 'lost result'; END $$;
+        CREATE TRIGGER lose_result BEFORE UPDATE ON outbound_message
+        FOR EACH ROW WHEN (NEW.status = 'sent') EXECUTE FUNCTION lose_result()",
+    )
+    .execute(&app.pool)
+    .await
+    .unwrap();
+    comment(&app, IG, Comment::new("crash", "link")).await;
+    assert_eq!(sends(&app, IG).len(), 1);
+    sqlx::query("DROP TRIGGER lose_result ON outbound_message")
+        .execute(&app.pool)
+        .await
+        .unwrap();
+    app.advance(Duration::minutes(6));
+    app.drain_jobs().await;
+    assert_eq!(sends(&app, IG).len(), 1);
+    let mut tx = dmchat_db::account::begin(&app.pool, owner.account)
+        .await
+        .unwrap();
+    let row: (String, String) = sqlx::query_as("SELECT status, error_reason FROM outbound_message")
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(
+        row,
+        (
+            "failed".into(),
+            "delivery unknown after interrupted send".into()
+        )
+    );
+}
+
+#[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
+async fn permanent_rejections_end_the_message_and_leave_the_run_completed(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let owner = owner(&app, "portfolio", IG).await;
+    live_automation(&app, &owner, json!({})).await;
+    for (code, subcode, reason) in [
+        (551, None, "contact blocked the account"),
+        (200, Some(1_545_041), "contact unavailable"),
+        (10, Some(2_534_022), "messaging window closed"),
+        (10, Some(2_018_278), "messaging window closed"),
+        (-1, Some(2_534_023), "private reply already used"),
+    ] {
+        let id = format!("comment-{code}-{subcode:?}");
+        app.graph.fail(
+            GraphMethod::Post,
+            &format!("/{IG}/messages"),
+            graph_error(code, subcode),
+        );
+        comment(&app, IG, Comment::new(&id, "link")).await;
+        app.advance(Duration::minutes(5));
+        app.drain_jobs().await;
+        let mut tx = dmchat_db::account::begin(&app.pool, owner.account)
+            .await
+            .unwrap();
+        let row: (String, String, i64, Option<i64>, String) = sqlx::query_as(
+            "SELECT r.status, m.status, error_code, error_subcode, error_reason
+             FROM outbound_message m JOIN run r ON m.run_id=r.id WHERE m.comment_id=$1",
+        )
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(
+            row,
+            (
+                "completed".into(),
+                "failed".into(),
+                code,
+                subcode,
+                reason.into()
+            )
+        );
+    }
+    assert_eq!(sends(&app, IG).len(), 5);
+}
+
+#[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
+async fn five_server_errors_exhaust_exponential_backoff_and_record_the_reason(pool: PgPool) {
+    assert_exhausted(pool, 503, "Instagram temporarily unavailable").await;
+}
+
+#[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
+async fn throttling_backs_off_for_an_hour_before_failing(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let owner = owner(&app, "portfolio", IG).await;
+    live_automation(&app, &owner, json!({})).await;
+    for _ in 0..20 {
+        app.graph.fail(
+            GraphMethod::Post,
+            &format!("/{IG}/messages"),
+            dmchat_channel_instagram::graph::GraphError::Api {
+                http_status: 429,
+                code: 999,
+                subcode: Some(123),
+                message: "synthetic".into(),
+            },
+        );
+    }
+    comment(&app, IG, Comment::new("failure", "link")).await;
+    app.advance(Duration::seconds(29));
+    app.drain_jobs().await;
+    assert_eq!(sends(&app, IG).len(), 1);
+    // 30 s doubling to 15 min; the last wait ends exactly at the one-hour budget.
+    for (index, delay) in [30, 60, 120, 240, 480, 900, 900, 870]
+        .into_iter()
+        .enumerate()
+    {
+        app.advance(Duration::seconds(if index == 0 { 1 } else { delay }));
+        app.drain_jobs().await;
+        assert_eq!(sends(&app, IG).len(), index + 2);
+        if index < 7 {
+            assert_eq!(delivery(&app, &owner, "failure").await.0, "pending");
+        }
+    }
+    app.advance(Duration::hours(2));
+    app.drain_jobs().await;
+    assert_eq!(sends(&app, IG).len(), 9);
+    let mut tx = dmchat_db::account::begin(&app.pool, owner.account)
+        .await
+        .unwrap();
+    let row: (String, i64, i64, String) =
+        sqlx::query_as("SELECT status,error_code,error_subcode,error_reason FROM outbound_message")
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+    assert_eq!(
+        row,
+        (
+            "failed".into(),
+            999,
+            123,
+            "Instagram rate limit reached".into()
+        )
+    );
+}
+
+#[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
+async fn app_wide_throttling_holds_every_instagram_account(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let a = owner(&app, "a", IG).await;
+    let b = owner(&app, "b", OTHER_IG).await;
+    live_automation(&app, &a, json!({})).await;
+    live_automation(&app, &b, json!({})).await;
+    app.graph.fail(
+        GraphMethod::Post,
+        &format!("/{IG}/messages"),
+        graph_error(4, None),
+    );
+    comment(&app, IG, Comment::new("throttled", "link")).await;
+    comment(&app, OTHER_IG, Comment::new("held", "link")).await;
+    assert!(sends(&app, OTHER_IG).is_empty());
+    app.advance(Duration::seconds(29));
+    app.drain_jobs().await;
+    assert!(sends(&app, OTHER_IG).is_empty());
+    app.advance(Duration::seconds(1));
+    app.drain_jobs().await;
+    assert_eq!(sends(&app, IG).len(), 2);
+    assert_eq!(sends(&app, OTHER_IG).len(), 1);
+    assert_eq!(delivery(&app, &a, "throttled").await.0, "sent");
+    assert_eq!(delivery(&app, &b, "held").await.0, "sent");
+}
+
+#[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
+async fn a_message_that_cannot_be_prepared_fails_with_its_reason(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let a = owner(&app, "business", IG).await;
+    live_automation(&app, &a, json!({})).await;
+    sqlx::query("UPDATE business_connection SET encrypted_token = '\\x00'::bytea")
+        .execute(&app.pool)
+        .await
+        .unwrap();
+    comment(&app, IG, Comment::new("undecryptable", "link")).await;
+    assert_eq!(
+        delivery(&app, &a, "undecryptable").await,
+        (
+            "failed".into(),
+            Some("cannot decrypt the Business connection token".into())
+        )
+    );
+    assert!(sends(&app, IG).is_empty());
+}
+
+#[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
+async fn a_database_error_before_the_request_retries_and_never_stays_sending(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let a = owner(&app, "business", IG).await;
+    live_automation(&app, &a, json!({})).await;
+    // Reading the credentials fails after the reservation was committed.
+    sqlx::query("ALTER TABLE business_connection RENAME COLUMN encrypted_token TO hidden")
+        .execute(&app.pool)
+        .await
+        .unwrap();
+    comment(&app, IG, Comment::new("broken", "link")).await;
+    assert_eq!(delivery(&app, &a, "broken").await, ("pending".into(), None));
+    for delay in [10, 20, 40, 80] {
+        app.advance(Duration::seconds(delay));
+        app.drain_jobs().await;
+    }
+    assert_eq!(
+        delivery(&app, &a, "broken").await,
+        ("failed".into(), Some("could not prepare the send".into()))
+    );
+    assert!(sends(&app, IG).is_empty());
+
+    sqlx::query("ALTER TABLE business_connection RENAME COLUMN hidden TO encrypted_token")
+        .execute(&app.pool)
+        .await
+        .unwrap();
+    app.advance(Duration::seconds(5));
+    comment(&app, IG, Comment::new("fixed", "link")).await;
+    assert_eq!(delivery(&app, &a, "fixed").await.0, "sent");
+}
+
+#[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
+async fn a_missing_channel_account_fails_the_message_instead_of_waiting(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let a = owner(&app, "business", IG).await;
+    live_automation(&app, &a, json!({})).await;
+    comment(&app, IG, Comment::new("first", "link")).await;
+    // Paced behind the first send, so still queued below.
+    comment(&app, IG, Comment::new("orphan", "link").by("different")).await;
+    assert_eq!(delivery(&app, &a, "orphan").await.0, "pending");
+    let mut tx = app.pool.begin().await.unwrap();
+    sqlx::raw_sql(
+        "SET LOCAL app.identity_system = 'on';
+         DO $$ DECLARE c text; BEGIN
+           FOR c IN SELECT conname FROM pg_constraint
+                     WHERE conrelid = 'outbound_message'::regclass
+                       AND confrelid = 'channel_account'::regclass LOOP
+             EXECUTE format('ALTER TABLE outbound_message DROP CONSTRAINT %I', c);
+           END LOOP;
+         END $$;
+         DELETE FROM channel_account;",
+    )
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    app.advance(Duration::minutes(1));
+    app.drain_jobs().await;
+    assert_eq!(
+        delivery(&app, &a, "orphan").await,
+        (
+            "failed".into(),
+            Some("Account has no channel account".into())
+        )
+    );
+    assert_eq!(sends(&app, IG).len(), 1);
+}
+
+async fn assert_exhausted(pool: PgPool, http_status: u16, reason: &str) {
+    let app = TestApp::new(pool).await;
+    let owner = owner(&app, "portfolio", IG).await;
+    live_automation(&app, &owner, json!({})).await;
+    for _ in 0..5 {
+        app.graph.fail(
+            GraphMethod::Post,
+            &format!("/{IG}/messages"),
+            dmchat_channel_instagram::graph::GraphError::Api {
+                http_status,
+                code: 999,
+                subcode: Some(123),
+                message: "synthetic".into(),
+            },
+        );
+    }
+    comment(&app, IG, Comment::new("failure", "link")).await;
+    for (index, delay) in [10, 20, 40, 80].into_iter().enumerate() {
+        app.advance(Duration::seconds(delay - 1));
+        app.drain_jobs().await;
+        assert_eq!(sends(&app, IG).len(), index + 1);
+        app.advance(Duration::seconds(1));
+        app.drain_jobs().await;
+        assert_eq!(sends(&app, IG).len(), index + 2);
+    }
+    app.advance(Duration::hours(1));
+    app.drain_jobs().await;
+    assert_eq!(sends(&app, IG).len(), 5);
+    let mut tx = dmchat_db::account::begin(&app.pool, owner.account)
+        .await
+        .unwrap();
+    let row: (String, i64, i64, String) =
+        sqlx::query_as("SELECT status,error_code,error_subcode,error_reason FROM outbound_message")
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+    assert_eq!(row, ("failed".into(), 999, 123, reason.into()));
+}
+
+#[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
+async fn a_revoked_grant_pauses_all_its_accounts_until_sign_in(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let cookie = app.sign_in("portfolio", &[IG, OTHER_IG]).await;
+    let accounts = app
+        .with_cookie("GET", "/api/accounts", &cookie)
+        .await
+        .json();
+    for account in accounts.as_array().unwrap() {
+        let owner = Owner {
+            cookie: cookie.clone(),
+            account: account["id"].as_str().unwrap().parse().unwrap(),
+        };
+        live_automation(&app, &owner, json!({})).await;
+    }
+    app.graph.fail(
+        GraphMethod::Post,
+        &format!("/{IG}/messages"),
+        graph_error(190, Some(458)),
+    );
+    app.post_webhook(&fixtures::comment(IG, "first", "link"))
+        .await;
+    app.post_webhook(&fixtures::comment(OTHER_IG, "second", "link"))
+        .await;
+    app.drain_jobs().await;
+    app.advance(Duration::hours(1));
+    app.drain_jobs().await;
+    let broken = app
+        .with_cookie("GET", "/api/accounts", &cookie)
+        .await
+        .json();
+    assert_eq!(broken.as_array().unwrap().len(), 2);
+    assert!(
+        broken
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|a| a["disconnected"] == true)
+    );
+    assert_eq!(sends(&app, IG).len(), 1);
+    assert!(sends(&app, OTHER_IG).is_empty());
+
+    let fresh = app.sign_in("portfolio", &[IG, OTHER_IG]).await;
+    let restored = app.with_cookie("GET", "/api/accounts", &fresh).await.json();
+    assert_eq!(restored, accounts);
+    app.drain_jobs().await;
+    assert_eq!(sends(&app, IG).len(), 2);
+    assert_eq!(sends(&app, OTHER_IG).len(), 1);
+    app.graph.fail(
+        GraphMethod::Post,
+        &format!("/{IG}/messages"),
+        graph_error(200, None),
+    );
+    app.advance(Duration::minutes(1));
+    comment(&app, IG, Comment::new("permission", "link")).await;
+    assert_eq!(
+        app.with_cookie("GET", "/api/accounts", &fresh).await.json()[1]["disconnected"],
+        false
+    );
+}
+
+#[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
+async fn throttling_slows_only_one_account_and_then_expires(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let a = owner(&app, "a", IG).await;
+    let b = owner(&app, "b", OTHER_IG).await;
+    live_automation(&app, &a, json!({})).await;
+    live_automation(&app, &b, json!({})).await;
+    app.graph.fail(
+        GraphMethod::Post,
+        &format!("/{IG}/messages"),
+        graph_error(613, None),
+    );
+    comment(&app, IG, Comment::new("retry", "link")).await;
+    comment(&app, OTHER_IG, Comment::new("other", "link")).await;
+    assert_eq!(sends(&app, OTHER_IG).len(), 1);
+    app.advance(Duration::seconds(29));
+    app.drain_jobs().await;
+    assert_eq!(sends(&app, IG).len(), 1);
+    app.advance(Duration::seconds(1));
+    app.drain_jobs().await;
+    assert_eq!(sends(&app, IG).len(), 2);
+    app.advance(Duration::seconds(5));
+    comment(&app, IG, Comment::new("slower", "link")).await;
+    assert_eq!(sends(&app, IG).len(), 2);
+    app.advance(Duration::seconds(5));
+    app.drain_jobs().await;
+    assert_eq!(sends(&app, IG).len(), 3);
+    app.advance(Duration::minutes(1));
+    comment(&app, IG, Comment::new("normal", "link")).await;
+    comment(&app, IG, Comment::new("paced", "link")).await;
+    assert_eq!(sends(&app, IG).len(), 4);
+    app.advance(Duration::seconds(5));
+    app.drain_jobs().await;
+    assert_eq!(sends(&app, IG).len(), 5);
+}
+
+async fn delivery(app: &TestApp, owner: &Owner, comment: &str) -> (String, Option<String>) {
+    let mut tx = dmchat_db::account::begin(&app.pool, owner.account)
+        .await
+        .unwrap();
+    sqlx::query_as("SELECT status, error_reason FROM outbound_message WHERE comment_id=$1")
+        .bind(comment)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap()
+}
+
+#[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
+async fn permission_denials_and_repeated_grant_errors_cannot_loop(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let a = owner(&app, "business", IG).await;
+    live_automation(&app, &a, json!({})).await;
+    let path = format!("/{IG}/messages");
+    for code in [10, 200, 299] {
+        let id = format!("permission-{code}");
+        app.graph
+            .fail(GraphMethod::Post, &path, graph_error(code, Some(987)));
+        comment(&app, IG, Comment::new(&id, "link")).await;
+        assert_eq!(
+            delivery(&app, &a, &id).await,
+            ("failed".into(), Some("not permitted by Instagram".into()))
+        );
+        app.advance(Duration::seconds(5));
+    }
+    app.graph
+        .fail(GraphMethod::Post, &path, graph_error(102, None))
+        .fail(GraphMethod::Post, &path, graph_error(190, None));
+    comment(&app, IG, Comment::new("revoked", "link")).await;
+    assert_eq!(
+        app.with_cookie("GET", "/api/accounts", &a.cookie)
+            .await
+            .json()[0]["disconnected"],
+        true
+    );
+    app.advance(Duration::seconds(5));
+    let fresh = app.sign_in("business", &[IG]).await;
+    app.drain_jobs().await;
+    assert_eq!(
+        delivery(&app, &a, "revoked").await,
+        (
+            "failed".into(),
+            Some("Instagram rejected access again after sign-in".into())
+        )
+    );
+    assert_eq!(
+        app.with_cookie("GET", "/api/accounts", &fresh).await.json()[0]["disconnected"],
+        false
+    );
+    app.advance(Duration::seconds(5));
+    comment(&app, IG, Comment::new("next", "link")).await;
+    assert_eq!(delivery(&app, &a, "next").await.0, "sent");
+}
+
+#[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
+async fn connection_refusal_retries_but_an_ambiguous_transport_failure_does_not(pool: PgPool) {
+    use dmchat_channel_instagram::graph::{GraphApi, GraphError, HttpGraphApi};
+    let app = TestApp::new(pool).await;
+    let a = owner(&app, "business", IG).await;
+    live_automation(&app, &a, json!({})).await;
+    let path = format!("/{IG}/messages");
+    let refused = HttpGraphApi::new("http://127.0.0.1:1")
+        .call(GraphRequest::new(GraphMethod::Post, &path, "synthetic"))
+        .await
+        .unwrap_err();
+    app.graph.fail(GraphMethod::Post, &path, refused);
+    comment(&app, IG, Comment::new("refused", "link")).await;
+    assert_eq!(delivery(&app, &a, "refused").await.0, "pending");
+    app.advance(Duration::seconds(10));
+    app.drain_jobs().await;
+    assert_eq!(delivery(&app, &a, "refused").await.0, "sent");
+    app.graph.fail(
+        GraphMethod::Post,
+        &path,
+        GraphError::Transport("response timed out".into()),
+    );
+    app.advance(Duration::seconds(5));
+    comment(&app, IG, Comment::new("ambiguous", "link")).await;
+    app.advance(Duration::hours(1));
+    app.drain_jobs().await;
+    assert_eq!(
+        delivery(&app, &a, "ambiguous").await,
+        (
+            "failed".into(),
+            Some("delivery unknown after transport error".into())
+        )
+    );
+    assert_eq!(sends(&app, IG).len(), 3);
+}
+
+#[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
+async fn a_throttled_effect_holds_back_the_later_effects_of_its_contact(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let owner = owner(&app, "portfolio", IG).await;
+    live_public_actions(&app, &owner).await;
+    let before = app.graph.calls().len();
+    app.graph.fail(
+        GraphMethod::Post,
+        &format!("/{IG}/likes"),
+        graph_error(613, None),
+    );
+    comment(&app, IG, Comment::new("c1", "link")).await;
+    // Another contact is not held back by this contact's order.
+    comment(&app, IG, Comment::new("c2", "link").by("different")).await;
+    deliver_paced(&app).await;
+    deliver_paced(&app).await;
+    let calls = app.graph.calls();
+    let targets: Vec<_> = calls[before..]
+        .iter()
+        .map(|r| {
+            let body = r.body.clone().unwrap();
+            let target = body
+                .get("comment_id")
+                .or_else(|| body.pointer("/recipient/comment_id"))
+                .cloned()
+                .unwrap_or(json!(null));
+            (r.path.clone(), target)
+        })
+        .collect();
+    let likes = format!("/{IG}/likes");
+    let messages = format!("/{IG}/messages");
+    let c1: Vec<_> = targets
+        .iter()
+        .filter(|(path, target)| *target == json!("c1") || path == "/c1/replies")
+        .map(|(path, _)| path.as_str())
+        .collect();
+    assert_eq!(
+        c1,
+        [&likes, &likes, "/c1/replies", &messages],
+        "{targets:?}"
+    );
+    let throttled_retry = targets
+        .iter()
+        .rposition(|(p, t)| *p == likes && *t == json!("c1"));
+    let other = targets
+        .iter()
+        .position(|(p, t)| *p == likes && *t == json!("c2"));
+    assert!(other < throttled_retry, "{targets:?}");
 }

@@ -1,5 +1,6 @@
 //! Accounts and their channel accounts.
 
+use chrono::{DateTime, Duration, Utc};
 use sqlx::{Connection, PgConnection, PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
@@ -115,6 +116,7 @@ pub async fn summary(pool: &PgPool, id: Uuid) -> sqlx::Result<Summary> {
 }
 
 /// What a Graph call on behalf of an Account needs.
+#[derive(sqlx::FromRow)]
 pub struct Credentials {
     pub channel_account_id: Uuid,
     /// The Instagram account id.
@@ -122,6 +124,7 @@ pub struct Credentials {
     /// Client business id: the token's encryption context.
     pub business: String,
     pub encrypted_token: Vec<u8>,
+    pub broken: bool,
     /// The Account is disconnected or its Business connection is broken.
     pub disconnected: bool,
 }
@@ -135,9 +138,10 @@ pub async fn credentials(
     conn: &mut PgConnection,
     account_id: Uuid,
 ) -> sqlx::Result<Option<Credentials>> {
-    let row: Option<(Uuid, String, String, Vec<u8>, bool)> = sqlx::query_as(
-        "SELECT c.id, c.external_id, b.client_business_id, b.encrypted_token,
-                a.status = 'disconnected' OR b.status = 'broken'
+    sqlx::query_as(
+        "SELECT c.id AS channel_account_id, c.external_id, b.client_business_id AS business, b.encrypted_token,
+                b.status = 'broken' AS broken,
+                a.status = 'disconnected' OR b.status = 'broken' AS disconnected
            FROM channel_account c
            JOIN account a ON a.id = c.account_id
            JOIN business_connection b ON b.id = c.business_connection_id
@@ -146,16 +150,120 @@ pub async fn credentials(
     )
     .bind(account_id)
     .fetch_optional(conn)
+    .await
+}
+
+/// Only invalidate the grant used for this request. A concurrent sign-in
+/// replaces the ciphertext even when Meta returns the same token.
+pub async fn break_connection(
+    conn: &mut PgConnection,
+    account_id: Uuid,
+    grant: &Credentials,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE business_connection b SET status='broken'
+        FROM channel_account c WHERE c.account_id=$1 AND c.business_connection_id=b.id
+        AND b.client_business_id=$2 AND b.encrypted_token=$3",
+    )
+    .bind(account_id)
+    .bind(&grant.business)
+    .bind(&grant.encrypted_token)
+    .execute(conn)
     .await?;
-    Ok(row.map(
-        |(channel_account_id, external_id, business, encrypted_token, disconnected)| Credentials {
-            channel_account_id,
-            external_id,
-            business,
-            encrypted_token,
-            disconnected,
-        },
-    ))
+    Ok(())
+}
+
+/// Claim filtering is optimistic. Serialize competing workers for the same
+/// Instagram account here, in the transaction reserving the outbound message.
+pub async fn reserve_send_slot(
+    conn: &mut PgConnection,
+    account_id: Uuid,
+    now: DateTime<Utc>,
+    interval: Duration,
+) -> sqlx::Result<SendSlot> {
+    let app: Option<(DateTime<Utc>,)> =
+        sqlx::query_as("SELECT resume_at FROM app_throttle WHERE resume_at > $1")
+            .bind(now)
+            .fetch_optional(&mut *conn)
+            .await?;
+    if let Some((resume_at,)) = app {
+        return Ok(SendSlot::Wait(resume_at));
+    }
+    let slot: Option<(Option<DateTime<Utc>>, bool)> = sqlx::query_as(
+        "SELECT next_send_at, coalesce(slow_until > $2, false)
+         FROM channel_account WHERE account_id=$1 FOR UPDATE SKIP LOCKED",
+    )
+    .bind(account_id)
+    .bind(now)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let Some((next, slow)) = slot else {
+        // Skipped rows are invisible here; tell "busy" from "missing".
+        let exists: bool =
+            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM channel_account WHERE account_id=$1)")
+                .bind(account_id)
+                .fetch_one(&mut *conn)
+                .await?;
+        return Ok(if exists {
+            SendSlot::Wait(now + Duration::seconds(1))
+        } else {
+            SendSlot::Missing
+        });
+    };
+    if let Some(at) = next.filter(|at| *at > now) {
+        return Ok(SendSlot::Wait(at));
+    }
+    let next = now + if slow { interval * 2 } else { interval };
+    sqlx::query("UPDATE channel_account SET next_send_at=$2 WHERE account_id=$1")
+        .bind(account_id)
+        .bind(next)
+        .execute(conn)
+        .await?;
+    Ok(SendSlot::Reserved)
+}
+
+/// The answer of [`reserve_send_slot`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SendSlot {
+    /// This transaction may send now.
+    Reserved,
+    /// Paced, throttled or busy: try again at this time.
+    Wait(DateTime<Utc>),
+    /// The Account has no channel account: the message can never be sent.
+    Missing,
+}
+
+/// Holds an Instagram account's sends until `resume_at`, then paces them at
+/// half speed until `slow_until`.
+pub async fn slow_sends(
+    conn: &mut PgConnection,
+    account_id: Uuid,
+    resume_at: DateTime<Utc>,
+    slow_until: DateTime<Utc>,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE channel_account SET next_send_at=greatest(next_send_at,$2),
+                 slow_until=greatest(slow_until,$3) WHERE account_id=$1",
+    )
+    .bind(account_id)
+    .bind(resume_at)
+    .bind(slow_until)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// App-wide throttling (Graph code 4) holds sends of every Instagram account.
+pub async fn slow_app(conn: &mut PgConnection, resume_at: DateTime<Utc>) -> sqlx::Result<()> {
+    sqlx::query(
+        "INSERT INTO app_throttle (resume_at) VALUES ($1)
+         ON CONFLICT (singleton) DO UPDATE
+            SET resume_at = greatest(app_throttle.resume_at, excluded.resume_at)",
+    )
+    .bind(resume_at)
+    .execute(conn)
+    .await?;
+    Ok(())
 }
 
 /// An Account's routing settings (ADR-0012).
