@@ -23,6 +23,7 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         .merge(crate::automations::routes())
         .merge(crate::settings::routes())
+        .merge(crate::activity::routes())
         .route("/auth/start", get(start))
         .route("/auth/callback", get(callback))
         .route("/auth/logout", post(logout))

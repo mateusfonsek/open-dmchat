@@ -3,6 +3,7 @@
 //! [`router`] builds the whole axum application from an [`AppState`]; the
 //! `api` binary serves it and the test harness calls it in-process.
 
+mod activity;
 mod auth;
 mod automations;
 pub mod config;

@@ -1,0 +1,167 @@
+//! Activity: what an automation did, read from its runs, their step log and
+//! their outbound messages.
+//!
+//! Every function runs inside an Account-scoped transaction
+//! ([`crate::account::begin`]) and also filters on `account_id` explicitly.
+//! Reasons (`cancel_reason`, `error`, `error_reason`) are returned as stored;
+//! turning them into readable text is the front end's job.
+
+use chrono::{DateTime, Utc};
+use sqlx::{FromRow, PgConnection};
+use uuid::Uuid;
+
+/// The contact's username on the run's channel account (the oldest identity
+/// when a contact has several).
+const USERNAME: &str = "(SELECT ci.username FROM contact_identity ci
+          WHERE ci.account_id = r.account_id AND ci.contact_id = r.contact_id
+          ORDER BY ci.created_at, ci.id LIMIT 1) AS username";
+
+/// One line of an automation's Activity.
+#[derive(Debug, Clone, FromRow)]
+pub struct RunSummary {
+    pub id: Uuid,
+    pub status: String,
+    pub cancel_reason: Option<String>,
+    pub error: Option<String>,
+    pub username: Option<String>,
+    /// Outbound messages of the run that ended without being sent.
+    pub failed_messages: i64,
+    pub created_at: DateTime<Utc>,
+    pub ended_at: Option<DateTime<Utc>>,
+}
+
+/// Position in an automation's Activity: the last run of the previous page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Cursor {
+    pub created_at: DateTime<Utc>,
+    pub id: Uuid,
+}
+
+/// Up to `limit` runs of the automation, newest first, strictly after
+/// `after` in that order.
+pub async fn runs(
+    conn: &mut PgConnection,
+    account_id: Uuid,
+    automation_id: Uuid,
+    after: Option<Cursor>,
+    limit: i64,
+) -> sqlx::Result<Vec<RunSummary>> {
+    sqlx::query_as(&format!(
+        "SELECT r.id, r.status, r.cancel_reason, r.error, {USERNAME},
+                (SELECT count(*) FROM outbound_message m
+                  WHERE m.account_id = r.account_id AND m.run_id = r.id
+                    AND m.status = 'failed') AS failed_messages,
+                r.created_at, r.ended_at
+           FROM run r
+          WHERE r.account_id = $1 AND r.automation_id = $2
+            AND ($3::timestamptz IS NULL OR (r.created_at, r.id) < ($3, $4))
+          ORDER BY r.created_at DESC, r.id DESC
+          LIMIT $5"
+    ))
+    .bind(account_id)
+    .bind(automation_id)
+    .bind(after.map(|c| c.created_at))
+    .bind(after.map(|c| c.id))
+    .bind(limit)
+    .fetch_all(conn)
+    .await
+}
+
+#[derive(Debug, Clone, FromRow)]
+pub struct RunDetail {
+    pub id: Uuid,
+    pub status: String,
+    pub cancel_reason: Option<String>,
+    pub error: Option<String>,
+    pub username: Option<String>,
+    /// Number of the flow version the run follows.
+    pub flow_version: i32,
+    /// Text of the comment that started the run, if one did.
+    pub comment_text: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub ended_at: Option<DateTime<Utc>>,
+}
+
+/// The run, if it belongs to the automation.
+pub async fn run(
+    conn: &mut PgConnection,
+    account_id: Uuid,
+    automation_id: Uuid,
+    run_id: Uuid,
+) -> sqlx::Result<Option<RunDetail>> {
+    sqlx::query_as(&format!(
+        "SELECT r.id, r.status, r.cancel_reason, r.error, {USERNAME},
+                v.number AS flow_version,
+                (SELECT c.text FROM comment_event c
+                  WHERE c.account_id = r.account_id AND c.comment_id = r.origin_comment_id
+                ) AS comment_text,
+                r.created_at, r.ended_at
+           FROM run r
+           JOIN flow_version v ON v.account_id = r.account_id AND v.id = r.flow_version_id
+          WHERE r.account_id = $1 AND r.automation_id = $2 AND r.id = $3"
+    ))
+    .bind(account_id)
+    .bind(automation_id)
+    .bind(run_id)
+    .fetch_optional(conn)
+    .await
+}
+
+#[derive(Debug, Clone, FromRow)]
+pub struct Step {
+    pub node_id: Uuid,
+    pub node_type: String,
+    pub created_at: DateTime<Utc>,
+}
+
+/// The steps the run executed, in order.
+pub async fn steps(
+    conn: &mut PgConnection,
+    account_id: Uuid,
+    run_id: Uuid,
+) -> sqlx::Result<Vec<Step>> {
+    sqlx::query_as(
+        "SELECT node_id, node_type, created_at FROM step_execution
+          WHERE account_id = $1 AND run_id = $2 ORDER BY id",
+    )
+    .bind(account_id)
+    .bind(run_id)
+    .fetch_all(conn)
+    .await
+}
+
+#[derive(Debug, Clone, FromRow)]
+pub struct Message {
+    pub id: Uuid,
+    pub node_id: Option<Uuid>,
+    pub kind: String,
+    pub status: String,
+    /// The text sent (messages and public replies).
+    pub text: Option<String>,
+    pub error_code: Option<i64>,
+    pub error_subcode: Option<i64>,
+    pub error_reason: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub sent_at: Option<DateTime<Utc>>,
+}
+
+/// The run's outbound messages and comment actions, in the order they were
+/// queued.
+pub async fn messages(
+    conn: &mut PgConnection,
+    account_id: Uuid,
+    run_id: Uuid,
+) -> sqlx::Result<Vec<Message>> {
+    sqlx::query_as(
+        "SELECT id, node_id, kind, status, content ->> 'text' AS text, error_code,
+                error_subcode, error_reason, created_at, sent_at
+           FROM outbound_message
+          WHERE account_id = $1 AND run_id = $2
+          -- Keys of one call end in the effect index; shorter first keeps 10 after 9.
+          ORDER BY created_at, length(idempotency_key), idempotency_key",
+    )
+    .bind(account_id)
+    .bind(run_id)
+    .fetch_all(conn)
+    .await
+}

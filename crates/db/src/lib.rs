@@ -5,6 +5,7 @@
 //! this crate that are not scoped to an Account are system code and say so.
 
 pub mod account;
+pub mod activity;
 pub mod automation;
 pub mod contact;
 pub mod inbound;
