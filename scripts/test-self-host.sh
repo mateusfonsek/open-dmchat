@@ -1,5 +1,4 @@
 #!/bin/sh
-# Run on an isolated Docker host with free ports 80 and 443.
 set -eu
 export COMPOSE_FILE=compose.self-host.yml COMPOSE_PROJECT_NAME=dmchat-smoke-$$
 export PUBLIC_URL=https://localhost META_APP_ID=synthetic META_LOGIN_CONFIG_ID=synthetic
@@ -19,7 +18,21 @@ cleanup() {
     fi
 }
 trap cleanup EXIT
-compose up --build -d --wait
+compose build
+# Docker can assign HTTP directly. Pick HTTPS after the build because the
+# API and Caddy both need its port in PUBLIC_URL before they start.
+export PROXY_HTTP_PORT=0
+PROXY_HTTPS_PORT=$(python3 - <<'PYTHON'
+import socket
+
+with socket.socket() as listener:
+    listener.bind(("", 0))
+    print(listener.getsockname()[1])
+PYTHON
+)
+export PROXY_HTTPS_PORT PUBLIC_URL="https://localhost:$PROXY_HTTPS_PORT"
+compose up -d --wait
+echo "Testing $PUBLIC_URL"
 # Only this loopback test uses Caddy's untrusted local CA.
 request() {
     curl --retry 15 --retry-delay 1 --retry-all-errors -kfsS "$PUBLIC_URL$1"
