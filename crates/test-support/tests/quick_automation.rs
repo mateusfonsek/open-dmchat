@@ -270,7 +270,8 @@ async fn public_reply_requires_one_to_three_nonblank_variants_only_when_enabled(
         (json!([]), 422),
         (json!(["a", " "]), 422),
         (json!(["a", "b", "c", "d"]), 422),
-        (json!(["ok"]), 200),
+        (json!(["ok", "📩".repeat(2201)]), 422),
+        (json!(["📩".repeat(2200)]), 200),
     ] {
         let saved = app.send_json("PUT", &owner.uri(&format!("/automations/{id}")), &owner.cookie,
             &json!({"toggles": {"public_reply": true}, "answers": link_answers(json!({"public_reply_variants": variants}))})).await;

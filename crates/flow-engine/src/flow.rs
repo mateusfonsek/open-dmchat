@@ -206,7 +206,9 @@ impl Flow {
                 Node::LikeComment { .. } => {}
                 Node::PublicReply { variants, .. } => {
                     if !(1..=3).contains(&variants.len())
-                        || variants.iter().any(|v| v.trim().is_empty())
+                        || variants
+                            .iter()
+                            .any(|v| content::validate_instagram_public_reply(v).is_err())
                     {
                         errors.push(FlowError::InvalidPublicReplies(*id));
                     }

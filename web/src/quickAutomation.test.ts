@@ -22,6 +22,29 @@ const codes = (answers: Partial<LinkAnswers>) =>
 			`${e.field}${e.index === null ? "" : `[${e.index}].${e.part}`}:${e.code}${e.limit === null ? "" : `/${e.limit}${e.unit ?? ""}`}`,
 	);
 
+it("counts public reply characters per variant and localizes the limit", () => {
+	const answers = {
+		...valid,
+		public_reply_variants: ["📩".repeat(2200), "📩".repeat(2201)],
+	};
+	expect(validate(answers)).toEqual([]);
+	const errors = validate(answers, { public_reply: true });
+	expect(errors).toHaveLength(1);
+	expect(errors[0]).toMatchObject({
+		field: "public_reply_variants",
+		index: 1,
+		code: "too_long",
+		limit: 2200,
+		unit: "chars",
+	});
+	expect(describeError(errors[0], messages.en.errors)).toContain(
+		"2200 characters",
+	);
+	expect(describeError(errors[0], messages["pt-BR"].errors)).toContain(
+		"2200 caracteres",
+	);
+});
+
 it("accepts a complete form", () => {
 	expect(validate(valid)).toEqual([]);
 	expect(codes({ post_scope: "any", media_id: null })).toEqual([]);

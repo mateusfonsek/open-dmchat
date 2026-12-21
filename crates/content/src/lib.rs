@@ -97,6 +97,8 @@ pub struct ContentError {
 
 /// Instagram limits (verified shapes, see ADR-0007 and the Send API).
 pub mod instagram {
+    /// Each public reply is a comment.
+    pub const PUBLIC_REPLY_MAX_CHARS: usize = 2200;
     /// A plain text message: at most 1000 UTF-8 bytes.
     pub const TEXT_MAX_BYTES: usize = 1000;
     /// Text of a message with buttons (a button template): at most 640 characters.
@@ -105,6 +107,20 @@ pub mod instagram {
     pub const MAX_BUTTONS: usize = 3;
     /// Button titles: at most 20 characters.
     pub const BUTTON_TITLE_MAX_CHARS: usize = 20;
+}
+
+/// Validate one public reply independently of direct message limits.
+pub fn validate_instagram_public_reply(text: &str) -> Result<(), Violation> {
+    if text.trim().is_empty() {
+        Err(Violation::Empty)
+    } else if text.chars().count() > instagram::PUBLIC_REPLY_MAX_CHARS {
+        Err(Violation::TooLong {
+            max: instagram::PUBLIC_REPLY_MAX_CHARS,
+            unit: Unit::Chars,
+        })
+    } else {
+        Ok(())
+    }
 }
 
 /// Checks that Instagram can deliver `message`. Returns every problem found,

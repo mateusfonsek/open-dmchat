@@ -6,6 +6,7 @@ export const LIMITS = {
 	buttonTextChars: 640,
 	buttons: 3,
 	replyVariants: 3,
+	publicReplyChars: 2200,
 	buttonTitleChars: 20,
 } as const;
 
@@ -111,6 +112,14 @@ export function validate(
 		variants.forEach((text, index) => {
 			if (!text.trim())
 				errors.push(error("public_reply_variants", "required", { index }));
+			else if (chars(text) > LIMITS.publicReplyChars)
+				errors.push(
+					error("public_reply_variants", "too_long", {
+						index,
+						limit: LIMITS.publicReplyChars,
+						unit: "chars",
+					}),
+				);
 		});
 	}
 	const text = textLimit(answers);

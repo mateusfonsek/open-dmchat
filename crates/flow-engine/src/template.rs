@@ -210,6 +210,17 @@ pub enum Problem {
     Requires,
 }
 
+impl From<Violation> for Problem {
+    fn from(violation: Violation) -> Self {
+        match violation {
+            Violation::Empty => Problem::Required,
+            Violation::TooLong { max, unit } => Problem::TooLong { max, unit },
+            Violation::TooMany { max } => Problem::TooMany { max },
+            Violation::InvalidUrl => Problem::InvalidUrl,
+        }
+    }
+}
+
 /// A problem with one form field: an answer or a toggle, optionally one item
 /// of a list and one part of that item.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -571,8 +582,8 @@ pub fn render(
                         };
                         check_count(template, answer, items.len(), &mut errors);
                         for (index, text) in items.iter().enumerate() {
-                            if text.trim().is_empty() {
-                                errors.push(AnswerError::new(answer, Problem::Required).at(index));
+                            if let Err(violation) = content::validate_instagram_public_reply(text) {
+                                errors.push(AnswerError::new(answer, violation.into()).at(index));
                             }
                         }
                         items
@@ -692,12 +703,7 @@ fn resolve_message(
     };
     if let Err(found) = content::validate_instagram(&step.message()) {
         for ContentError { field, violation } in found {
-            let problem = match violation {
-                Violation::Empty => Problem::Required,
-                Violation::TooLong { max, unit } => Problem::TooLong { max, unit },
-                Violation::TooMany { max } => Problem::TooMany { max },
-                Violation::InvalidUrl => Problem::InvalidUrl,
-            };
+            let problem = Problem::from(violation);
             let error = match field {
                 content::Field::Text => text_field.map(|f| AnswerError::new(f, problem)),
                 content::Field::Buttons => buttons_field.map(|f| AnswerError::new(f, problem)),
