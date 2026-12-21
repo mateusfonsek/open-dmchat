@@ -323,43 +323,24 @@ async fn welcome_tap_resumes_an_active_run_and_obeys_the_hourly_guard(pool: PgPo
 async fn welcome_taps_are_recorded_during_pause_and_after_deactivation_or_deletion(pool: PgPool) {
     let app = TestApp::new(pool).await;
     let a = owner(&app, "portfolio", IG).await;
-    let (_, token) = welcome(&app, &a).await;
-    for (mid, sql) in [
-        (
-            "paused",
-            "UPDATE contact SET paused_until = '2099-01-01' WHERE account_id = $1",
-        ),
-        (
-            "inactive",
-            "UPDATE automation SET status = 'inactive' WHERE account_id = $1",
-        ),
-        ("deleted", "DELETE FROM automation WHERE account_id = $1"),
-    ] {
-        let mut tx = dmchat_db::account::begin(&app.pool, a.account)
-            .await
-            .unwrap();
-        if mid == "inactive" {
-            sqlx::query("UPDATE contact SET paused_until = NULL WHERE account_id = $1")
-                .bind(a.account)
-                .execute(&mut *tx)
-                .await
-                .unwrap();
-        }
-        if mid == "deleted" {
-            sqlx::query("DELETE FROM run WHERE account_id = $1")
-                .bind(a.account)
-                .execute(&mut *tx)
-                .await
-                .unwrap();
-        }
-        sqlx::query(sql)
-            .bind(a.account)
-            .execute(&mut *tx)
-            .await
-            .unwrap();
-        tx.commit().await.unwrap();
-        tap(&app, IG, fixtures::CONTACT_ID, mid, &token, false).await;
-    }
+    let (id, token) = welcome(&app, &a).await;
+    let uri = a.uri(&format!("/automations/{id}"));
+    let echo = fixtures::echo(IG, fixtures::CONTACT_ID, "owner", "Hi");
+    assert_eq!(app.post_webhook(&echo).await.status, 200);
+    app.drain_jobs().await;
+    app.advance(Duration::minutes(1));
+    app.drain_jobs().await;
+    tap(&app, IG, fixtures::CONTACT_ID, "paused", &token, false).await;
+
+    app.advance(Duration::days(2));
+    let inactive = app
+        .with_cookie("POST", &format!("{uri}/deactivate"), &a.cookie)
+        .await;
+    assert_eq!(inactive.status, 200);
+    tap(&app, IG, fixtures::CONTACT_ID, "inactive", &token, false).await;
+
+    assert_eq!(app.with_cookie("DELETE", &uri, &a.cookie).await.status, 204);
+    tap(&app, IG, fixtures::CONTACT_ID, "deleted", &token, false).await;
     assert_eq!(sends(&app, IG).len(), 1);
     let mut tx = dmchat_db::account::begin(&app.pool, a.account)
         .await
