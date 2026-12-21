@@ -125,6 +125,330 @@ fn sends(app: &TestApp, ig: &str) -> Vec<GraphRequest> {
         .calls_to(GraphMethod::Post, &format!("/{ig}/messages"))
 }
 
+async fn welcome(app: &TestApp, owner: &Owner) -> (String, String) {
+    let draft = create(app, owner).await;
+    let id = draft["id"].as_str().unwrap();
+    assert_eq!(draft["answers"]["welcome_button_title"], "Send me the link");
+    let saved = app
+        .send_json(
+            "PUT",
+            &owner.uri(&format!("/automations/{id}")),
+            &owner.cookie,
+            &json!({
+                "toggles": {"welcome_message": true},
+                "answers": link_answers(json!({
+                    "welcome_text": "Welcome!", "welcome_button_title": "Send it"
+                }))
+            }),
+        )
+        .await;
+    assert_eq!(saved.status, 200, "{}", saved.text());
+    let published = activate(app, owner, id, saved.json()["revision"].as_i64().unwrap()).await;
+    assert_eq!(published.status, 200, "{}", published.text());
+    comment(app, IG, Comment::new("welcome-comment", "link")).await;
+    let sent = sends(app, IG);
+    assert_eq!(sent.len(), 1);
+    let body = sent[0].body.as_ref().unwrap();
+    let token = body["message"]["attachment"]["payload"]["buttons"][0]["payload"]
+        .as_str()
+        .unwrap();
+    assert!(token.len() < 1000);
+    assert_eq!(
+        *body,
+        json!({
+            "recipient": {"comment_id": "welcome-comment"},
+            "message": {"attachment": {"type": "template", "payload": {
+                "template_type": "button", "text": "Welcome!",
+                "buttons": [{"type": "postback", "title": "Send it", "payload": token}]
+            }}}
+        })
+    );
+    (id.to_owned(), token.to_owned())
+}
+
+async fn tap(app: &TestApp, ig: &str, contact: &str, mid: &str, payload: &str, quick_reply: bool) {
+    app.advance(Duration::seconds(5));
+    let mut item = json!({"sender":{"id":contact},"recipient":{"id":ig}});
+    if quick_reply {
+        item["message"] = json!({"mid":mid,"text":"Send it","quick_reply":{"payload":payload}});
+    } else {
+        item["postback"] = json!({"mid":mid,"title":"Send it","payload":payload});
+    }
+    let delivery = fixtures::delivery(vec![json!({"id":ig,"messaging":[item]})]);
+    assert_eq!(app.post_webhook(&delivery).await.status, 200);
+    app.drain_jobs().await;
+}
+
+#[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
+async fn welcome_taps_keep_the_original_link_after_republish(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let owner = owner(&app, "portfolio", IG).await;
+    let (id, token) = welcome(&app, &owner).await;
+    tap(&app, IG, fixtures::CONTACT_ID, "first", &token, false).await;
+    tap(&app, IG, fixtures::CONTACT_ID, "first", &token, false).await;
+    assert_eq!(sends(&app, IG).len(), 2);
+    let saved = save(
+        &app,
+        &owner,
+        &id,
+        &link_answers(json!({"link_buttons":[{"title":"New","url":"https://example.com/new"}]})),
+    )
+    .await
+    .json();
+    let published = activate(&app, &owner, &id, saved["revision"].as_i64().unwrap()).await;
+    assert_eq!(published.json()["live_version"], 2);
+    app.advance(Duration::days(2));
+    tap(&app, IG, fixtures::CONTACT_ID, "second", &token, false).await;
+    tap(&app, IG, fixtures::CONTACT_ID, "quick", &token, true).await;
+    tap(&app, IG, fixtures::CONTACT_ID, "quick", &token, true).await;
+    let sent = sends(&app, IG);
+    assert_eq!(sent.len(), 4);
+    for request in &sent[1..] {
+        let body = request.body.as_ref().unwrap();
+        assert_eq!(body["recipient"], json!({"id":fixtures::CONTACT_ID}));
+        assert_eq!(
+            body["message"]["attachment"]["payload"]["buttons"][0]["url"],
+            "https://example.com/guide"
+        );
+    }
+    let mut tx = dmchat_db::account::begin(&app.pool, owner.account)
+        .await
+        .unwrap();
+    let counts: (i64, i64, i64) = sqlx::query_as(
+        "SELECT count(*), count(DISTINCT flow_version_id), count(origin_comment_id)
+           FROM run WHERE account_id = $1 AND status = 'completed'",
+    )
+    .bind(owner.account)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    assert_eq!(counts, (4, 1, 1));
+}
+
+#[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
+async fn welcome_rejects_tampering_wrong_contact_and_wrong_account(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let a = owner(&app, "portfolio", IG).await;
+    let _b = owner(&app, "other", OTHER_IG).await;
+    let (_, token) = welcome(&app, &a).await;
+    let mut changed = token.clone();
+    changed.replace_range(..1, if token.starts_with('0') { "1" } else { "0" });
+    {
+        #[derive(Clone, Default)]
+        struct Logs(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+        impl std::io::Write for Logs {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let logs = Logs::default();
+        let writer = logs.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || writer.clone())
+            .finish();
+        let guard = tracing::subscriber::set_default(subscriber);
+        tap(&app, IG, fixtures::CONTACT_ID, "bad", &changed, false).await;
+        drop(guard);
+        let output = logs.0.lock().unwrap();
+        let text = String::from_utf8_lossy(&output);
+        assert!(text.contains("ignoring invalid tap signature"));
+        assert!(!text.contains(&changed));
+    }
+    tap(&app, IG, "another", "other-contact", &token, false).await;
+    tap(
+        &app,
+        OTHER_IG,
+        fixtures::CONTACT_ID,
+        "wrong-account",
+        &token,
+        false,
+    )
+    .await;
+    assert_eq!(sends(&app, IG).len(), 1);
+    assert!(sends(&app, OTHER_IG).is_empty());
+    let mut tx = dmchat_db::account::begin(&app.pool, a.account)
+        .await
+        .unwrap();
+    let recorded: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM message_event WHERE account_id=$1 AND status='recorded'",
+    )
+    .bind(a.account)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    assert_eq!(recorded, 2);
+}
+
+#[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
+async fn welcome_tap_resumes_an_active_run_and_obeys_the_hourly_guard(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let a = owner(&app, "portfolio", IG).await;
+    let (_, token) = welcome(&app, &a).await;
+    let mut tx = dmchat_db::account::begin(&app.pool, a.account)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE account SET max_runs_per_contact_per_hour=1 WHERE id=$1")
+        .bind(a.account)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    // Model a run that moved on to a delay after sending its first message.
+    sqlx::query("UPDATE run SET status='waiting_delay',ended_at=NULL WHERE account_id=$1")
+        .bind(a.account)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    tap(&app, IG, fixtures::CONTACT_ID, "resume", &token, false).await;
+    assert_eq!(sends(&app, IG).len(), 2);
+    tap(&app, IG, fixtures::CONTACT_ID, "blocked", &token, false).await;
+    assert_eq!(sends(&app, IG).len(), 2);
+    let mut tx = dmchat_db::account::begin(&app.pool, a.account)
+        .await
+        .unwrap();
+    let rows: Vec<(String, i32, bool)> =
+        sqlx::query_as("SELECT status, wait_seq, private_reply_used FROM run WHERE account_id=$1")
+            .bind(a.account)
+            .fetch_all(&mut *tx)
+            .await
+            .unwrap();
+    assert_eq!(rows, vec![("completed".into(), 1, true)]);
+}
+
+#[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
+async fn welcome_taps_are_recorded_during_pause_and_after_deactivation_or_deletion(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let a = owner(&app, "portfolio", IG).await;
+    let (_, token) = welcome(&app, &a).await;
+    for (mid, sql) in [
+        (
+            "paused",
+            "UPDATE contact SET paused_until = '2099-01-01' WHERE account_id = $1",
+        ),
+        (
+            "inactive",
+            "UPDATE automation SET status = 'inactive' WHERE account_id = $1",
+        ),
+        ("deleted", "DELETE FROM automation WHERE account_id = $1"),
+    ] {
+        let mut tx = dmchat_db::account::begin(&app.pool, a.account)
+            .await
+            .unwrap();
+        if mid == "inactive" {
+            sqlx::query("UPDATE contact SET paused_until = NULL WHERE account_id = $1")
+                .bind(a.account)
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+        }
+        if mid == "deleted" {
+            sqlx::query("DELETE FROM run WHERE account_id = $1")
+                .bind(a.account)
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+        }
+        sqlx::query(sql)
+            .bind(a.account)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        tap(&app, IG, fixtures::CONTACT_ID, mid, &token, false).await;
+    }
+    assert_eq!(sends(&app, IG).len(), 1);
+    let mut tx = dmchat_db::account::begin(&app.pool, a.account)
+        .await
+        .unwrap();
+    let recorded: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM message_event WHERE account_id = $1 AND status = 'recorded'",
+    )
+    .bind(a.account)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    assert_eq!(recorded, 3);
+}
+
+#[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
+async fn welcome_tap_supersedes_another_run_and_counts_previous_steps(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let a = owner(&app, "portfolio", IG).await;
+    let (_, token) = welcome(&app, &a).await;
+    app.advance(Duration::seconds(5));
+    comment(&app, IG, Comment::new("another", "link")).await;
+    let sent = sends(&app, IG);
+    let second = &sent[1].body.as_ref().unwrap()["message"]["attachment"]["payload"]["buttons"][0]
+        ["payload"];
+    let mut tx = dmchat_db::account::begin(&app.pool, a.account)
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE run SET status = 'waiting_delay', ended_at = NULL
+                  WHERE account_id = $1 AND origin_comment_id = 'another'",
+    )
+    .bind(a.account)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    tap(&app, IG, fixtures::CONTACT_ID, "old", &token, false).await;
+    assert_eq!(sends(&app, IG).len(), 3);
+    let mut tx = dmchat_db::account::begin(&app.pool, a.account)
+        .await
+        .unwrap();
+    let reason: String = sqlx::query_scalar(
+        "SELECT cancel_reason FROM run WHERE account_id = $1 AND origin_comment_id = 'another'",
+    )
+    .bind(a.account)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    assert_eq!(reason, "superseded");
+    sqlx::query("UPDATE account SET max_steps_per_run = 1 WHERE id = $1")
+        .bind(a.account)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    // The superseded button is still an entry point for a new run.
+    tap(
+        &app,
+        IG,
+        fixtures::CONTACT_ID,
+        "second",
+        second.as_str().unwrap(),
+        false,
+    )
+    .await;
+    assert_eq!(sends(&app, IG).len(), 4);
+    let mut tx = dmchat_db::account::begin(&app.pool, a.account)
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE run SET status = 'waiting_delay', ended_at = NULL
+                  WHERE account_id = $1 AND origin_comment_id = 'welcome-comment'",
+    )
+    .bind(a.account)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    tap(&app, IG, fixtures::CONTACT_ID, "over-limit", &token, false).await;
+    assert_eq!(sends(&app, IG).len(), 4);
+    let mut tx = dmchat_db::account::begin(&app.pool, a.account)
+        .await
+        .unwrap();
+    let reason:String=sqlx::query_scalar(
+        "SELECT cancel_reason FROM run WHERE account_id = $1 AND origin_comment_id = 'welcome-comment'",
+    ).bind(a.account).fetch_one(&mut *tx).await.unwrap();
+    assert_eq!(reason, "max_steps_per_run");
+}
+
 async fn live_public_actions(app: &TestApp, owner: &Owner) {
     let draft = create(app, owner).await;
     let id = draft["id"].as_str().unwrap();
@@ -486,6 +810,10 @@ async fn the_form_starts_with_localised_defaults_and_rejects_what_instagram_cann
         .json();
     assert_eq!(created["status"], "draft");
     assert_eq!(created["draft_saved"], false);
+    assert_eq!(
+        created["answers"]["welcome_button_title"],
+        "Me envie o link"
+    );
     assert_eq!(
         created["answers"]["link_text"],
         "Aqui está o link que você pediu 👇"
