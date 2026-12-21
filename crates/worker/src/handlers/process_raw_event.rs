@@ -9,17 +9,17 @@
 //! the Instagram account itself are ignored (or automations would loop on
 //! their own public replies), the author becomes a contact, the comment is
 //! stored once per comment id (duplicate deliveries stop here) and a
-//! `process_comment` job is queued on the contact's partition. Echoes of
-//! messages the account sent are recorded the same way, once per message id,
-//! with a `process_message` job on the recipient's partition.
+//! `process_comment` job is queued on the contact's partition. Taps and
+//! echoes are recorded once per message id, with a `process_message` job
+//! on the contact's partition.
 
 use anyhow::{Context, Result};
 use dmchat_channel_instagram::webhook;
-use dmchat_channel_sdk::{ChannelEvent, ChannelKind, CommentCreated, MessageEchoed, WebhookEntry};
+use dmchat_channel_sdk::{ChannelEvent, ChannelKind, CommentCreated, WebhookEntry};
 use dmchat_db::{
     account::{self, AccountStatus, ChannelAccountRoute},
     contact,
-    inbound::{self, NewComment, NewEcho},
+    inbound::{self, NewComment, NewMessage},
     raw_event::{self, RawEventStatus},
 };
 use dmchat_jobs::{Job, NewJob, contact_partition_key, kind};
@@ -118,7 +118,18 @@ async fn record_events(
                 record_comment(ctx, &mut scoped, route, &comment).await?;
             }
             Ok(ChannelEvent::MessageEchoed(echo)) => {
-                record_echo(ctx, &mut scoped, route, &echo).await?;
+                record_message(ctx, &mut scoped, route, &echo.to_id, &echo.mid, None).await?;
+            }
+            Ok(ChannelEvent::ButtonTapped(tap)) => {
+                record_message(
+                    ctx,
+                    &mut scoped,
+                    route,
+                    &tap.from_id,
+                    &tap.mid,
+                    Some(&tap.payload),
+                )
+                .await?;
             }
             Err(error) => {
                 tracing::warn!(account_id = %route.account_id, %error, "skipping a malformed event");
@@ -190,32 +201,47 @@ async fn record_comment(
     Ok(())
 }
 
-async fn record_echo(
+async fn record_message(
     ctx: &WorkerContext,
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     route: &ChannelAccountRoute,
-    echo: &MessageEchoed,
+    external_id: &str,
+    mid: &str,
+    tap_payload: Option<&str>,
 ) -> Result<()> {
     let now = ctx.clock.now();
     // The recipient may be new (the owner wrote first); an echo is not
     // inbound activity, so the messaging window is not touched.
     let mut attempt = tx.begin().await?;
-    let contact_id = contact::upsert(
+    let contact_id = if tap_payload.is_some() {
+        contact::upsert_from_inbound(
+            &mut attempt,
+            route.account_id,
+            route.channel_account_id,
+            external_id,
+            None,
+            now,
+        )
+        .await?
+    } else {
+        contact::upsert(
+            &mut attempt,
+            route.account_id,
+            route.channel_account_id,
+            external_id,
+            None,
+            now,
+        )
+        .await?
+    };
+    let recorded = inbound::insert_message(
         &mut attempt,
         route.account_id,
-        route.channel_account_id,
-        &echo.to_id,
-        None,
-        now,
-    )
-    .await?;
-    let recorded = inbound::insert_echo(
-        &mut attempt,
-        route.account_id,
-        NewEcho {
+        NewMessage {
             channel_account_id: route.channel_account_id,
             contact_id,
-            mid: &echo.mid,
+            mid,
+            tap_payload,
         },
         now,
     )
@@ -226,7 +252,7 @@ async fn record_echo(
         attempt.rollback().await?;
     }
     let Some(message_event_id) = recorded else {
-        tracing::debug!(account_id = %route.account_id, "duplicate echo delivery");
+        tracing::debug!(account_id = %route.account_id, "duplicate messaging delivery");
         return Ok(());
     };
     dmchat_jobs::enqueue(

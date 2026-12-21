@@ -447,7 +447,10 @@ version = "0.1.0"
 dependencies = [
  "chacha20poly1305",
  "chrono",
+ "hex",
+ "hmac",
  "serde_json",
+ "sha2",
  "sqlx",
  "uuid",
 ]
@@ -493,6 +496,8 @@ dependencies = [
  "sqlx",
  "tokio",
  "tower",
+ "tracing",
+ "tracing-subscriber",
  "url",
  "uuid",
 ]

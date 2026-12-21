@@ -2,7 +2,7 @@
 //!
 //! A webhook delivery is split into [`WebhookEntry`] values, one per channel
 //! account it addresses. Normalised events (`CommentCreated`,
-//! `MessageReceived`, `ButtonTapped`, ...) are added here by the tickets that
+//! `MessageReceived`, ...) are added here by the tickets that
 //! process them.
 
 use serde::{Deserialize, Serialize};
@@ -34,13 +34,20 @@ pub struct WebhookEntry {
 
 /// A normalised inbound event of a channel account.
 ///
-/// Later tickets add `MessageReceived`, `ButtonTapped` (postbacks and quick
-/// replies) and `MessageRead`.
+/// Later tickets add `MessageReceived` and `MessageRead`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ChannelEvent {
     CommentCreated(CommentCreated),
     MessageEchoed(MessageEchoed),
+    ButtonTapped(ButtonTapped),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ButtonTapped {
+    pub from_id: String,
+    pub mid: String,
+    pub payload: String,
 }
 
 /// Someone commented on a post of the channel account.
