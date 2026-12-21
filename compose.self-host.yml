@@ -48,6 +48,7 @@ services:
       DATABASE_URL: *database
       RUST_LOG: ${RUST_LOG:-info}
       WORKER_POLL_INTERVAL_MS: ${WORKER_POLL_INTERVAL_MS:-1000}
+      TOKEN_ENCRYPTION_KEY: ${TOKEN_ENCRYPTION_KEY:?required}
 
   proxy:
     build:
