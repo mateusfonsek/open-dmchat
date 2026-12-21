@@ -64,6 +64,28 @@ mod tests {
     }
 
     #[test]
+    fn welcome_limits_are_reported_on_the_bound_fields() {
+        let template = all().remove(0);
+        let mut answers = template.default_answers("en");
+        answers.insert(
+            "link_buttons".into(),
+            serde_json::json!([{"title":"Open","url":"https://example.com"}]),
+        );
+        answers.insert("welcome_text".into(), serde_json::json!("a".repeat(641)));
+        answers.insert(
+            "welcome_button_title".into(),
+            serde_json::json!("📩".repeat(21)),
+        );
+        let toggles = Toggles::from([("welcome_message".into(), true)]);
+        let errors = render(&template, &toggles, &answers).unwrap_err();
+        assert_eq!(
+            errors.iter().map(|e| e.field.as_str()).collect::<Vec<_>>(),
+            ["welcome_text", "welcome_button_title"]
+        );
+        assert!(render(&template, &Toggles::new(), &answers).is_ok());
+    }
+
+    #[test]
     fn comment_to_dm_link_renders_the_link_message_with_every_toggle_off() {
         let template = all().into_iter().next().unwrap();
         let mut answers = template.default_answers("pt-BR");

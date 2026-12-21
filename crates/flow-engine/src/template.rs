@@ -127,6 +127,9 @@ pub struct TemplateNode {
         skip_serializing_if = "Option::is_none"
     )]
     pub enabled_when: Option<String>,
+    /// Bypass a disabled message whose only continuation is a button.
+    #[serde(rename = "skipTo", default, skip_serializing_if = "Option::is_none")]
+    pub skip_to: Option<NodeId>,
     #[serde(flatten)]
     pub kind: TemplateNodeKind,
 }
@@ -145,12 +148,12 @@ pub enum TemplateNodeKind {
     SendMessage {
         text: Bound<String>,
         #[serde(default = "no_buttons")]
-        buttons: Bound<Vec<flow::Button>>,
+        buttons: Bound<Vec<flow::Button<Bound<String>>>>,
         next: Option<NodeId>,
     },
 }
 
-fn no_buttons() -> Bound<Vec<flow::Button>> {
+fn no_buttons() -> Bound<Vec<flow::Button<Bound<String>>>> {
     Bound::Literal(Vec::new())
 }
 
@@ -165,7 +168,19 @@ impl TemplateNodeKind {
     }
 
     fn edges(&self) -> Vec<Option<NodeId>> {
-        vec![self.next()]
+        let mut edges = vec![self.next()];
+        if let Self::SendMessage {
+            buttons: Bound::Literal(items),
+            ..
+        } = self
+        {
+            for button in items {
+                if let flow::ButtonAction::Postback { next } = button.action {
+                    edges.push(next);
+                }
+            }
+        }
+        edges
     }
 }
 
@@ -417,7 +432,13 @@ impl Template {
             if let Some(t) = &node.enabled_when {
                 toggle(t, &mut errors, &place);
             }
-            for to in node.kind.edges().into_iter().flatten() {
+            for to in node
+                .kind
+                .edges()
+                .into_iter()
+                .chain([node.skip_to])
+                .flatten()
+            {
                 if !self.flow.nodes.contains_key(&to) {
                     errors.push(format!("{place}: edge to missing node {to}"));
                 }
@@ -435,6 +456,12 @@ impl Template {
                     }
                     if let Bound::Answer { answer } = buttons {
                         self.check_binding(answer, AnswerType::UrlButtons, &place, &mut errors);
+                    } else if let Bound::Literal(items) = buttons {
+                        for b in items {
+                            if let Bound::Answer { answer } = &b.title {
+                                self.check_binding(answer, AnswerType::Text, &place, &mut errors);
+                            }
+                        }
                     }
                 }
             }
@@ -557,7 +584,11 @@ pub fn render(
             if enabled(&id) || !seen.insert(id) {
                 break;
             }
-            target = template.flow.nodes.get(&id).and_then(|n| n.kind.next());
+            target = template
+                .flow
+                .nodes
+                .get(&id)
+                .and_then(|n| n.skip_to.or(n.kind.next()));
         }
         target.filter(|id| enabled(id))
     };
@@ -649,7 +680,7 @@ fn resolve_message(
     answers: &Answers,
     id: NodeId,
     text: &Bound<String>,
-    buttons: &Bound<Vec<flow::Button>>,
+    buttons: &Bound<Vec<flow::Button<Bound<String>>>>,
     next: Option<NodeId>,
     errors: &mut Vec<AnswerError>,
 ) -> Node {
@@ -661,7 +692,7 @@ fn resolve_message(
         Bound::Answer { answer } => Some(answer.as_str()),
         Bound::Literal(_) => None,
     };
-    let text = match text {
+    let mut resolve_text = |text: &Bound<String>| match text {
         Bound::Literal(text) => text.clone(),
         Bound::Answer { answer } => match answers.get(answer) {
             Some(Value::String(text)) => text.clone(),
@@ -672,8 +703,23 @@ fn resolve_message(
             }
         },
     };
+    let text = resolve_text(text);
+    let mut title_fields = Vec::new();
     let buttons = match buttons {
-        Bound::Literal(buttons) => buttons.clone(),
+        Bound::Literal(buttons) => buttons
+            .iter()
+            .map(|b| {
+                title_fields.push(match &b.title {
+                    Bound::Answer { answer } => Some(answer.as_str()),
+                    _ => None,
+                });
+                flow::Button {
+                    id: b.id,
+                    title: resolve_text(&b.title),
+                    action: b.action.clone(),
+                }
+            })
+            .collect(),
         Bound::Answer { answer } => {
             let value = answers.get(answer).cloned().unwrap_or(Value::Array(vec![]));
             match url_buttons(&value) {
@@ -701,15 +747,18 @@ fn resolve_message(
         buttons,
         next,
     };
-    if let Err(found) = content::validate_instagram(&step.message()) {
+    if let Err(found) = content::validate_instagram(&step.message(|_| String::new())) {
         for ContentError { field, violation } in found {
             let problem = Problem::from(violation);
             let error = match field {
                 content::Field::Text => text_field.map(|f| AnswerError::new(f, problem)),
                 content::Field::Buttons => buttons_field.map(|f| AnswerError::new(f, problem)),
-                content::Field::ButtonTitle(i) => {
-                    buttons_field.map(|f| AnswerError::new(f, problem).at(i).part(Part::Title))
-                }
+                content::Field::ButtonTitle(i) => match title_fields.get(i) {
+                    Some(Some(field)) => Some(AnswerError::new(field, problem)),
+                    _ => {
+                        buttons_field.map(|f| AnswerError::new(f, problem).at(i).part(Part::Title))
+                    }
+                },
                 content::Field::ButtonUrl(i) => {
                     buttons_field.map(|f| AnswerError::new(f, problem).at(i).part(Part::Url))
                 }
@@ -847,6 +896,24 @@ mod tests {
         assert_eq!(next_of(&flow, B), Some(id(C)));
         assert_eq!(text_of(&flow, A), "Hi!");
         assert_eq!(flow.validate(crate::FlowOrigin::Comment), Ok(()));
+    }
+
+    #[test]
+    fn a_postback_bypasses_a_disabled_target_without_advancing_the_message() {
+        let mut t = template();
+        let TemplateNodeKind::SendMessage { buttons, next, .. } =
+            &mut t.flow.nodes.get_mut(&id(A)).unwrap().kind
+        else {
+            panic!("expected message")
+        };
+        *buttons = Bound::Literal(vec![flow::Button {
+            id: button_id(id(A), 0),
+            title: Bound::Literal("Continue".into()),
+            action: flow::ButtonAction::Postback { next: Some(id(B)) },
+        }]);
+        *next = None;
+        let flow = render(&t, &toggles(&[("welcome", true)]), &answers()).unwrap();
+        assert_eq!(flow.nodes[&id(A)].edges(), vec![None, Some(id(C))]);
     }
 
     #[test]

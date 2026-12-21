@@ -3,6 +3,7 @@
 //! A handler does its database work on the given transaction; the worker
 //! commits it together with the job's state change.
 
+mod execution;
 mod process_comment;
 mod process_message;
 mod process_raw_event;

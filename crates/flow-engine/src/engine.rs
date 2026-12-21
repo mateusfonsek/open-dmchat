@@ -7,16 +7,15 @@
 //!
 //! A run only ever waits on questions and delays (ADR-0002). Extension points:
 //!
-//! - [`Input`] grows `Tap { node, button }` (continue from a button's target),
+//! - [`Input`] grows
 //!   `Answer`, `Timeout` and the result of a live lookup such as the follow
 //!   status (a condition step returns an effect asking for it and is resumed
 //!   with the answer);
 //! - [`ContactSnapshot`] grows the contact fields conditions and texts read.
 
-use dmchat_content::Message;
 use serde::{Deserialize, Serialize};
 
-use crate::flow::{Flow, Node, NodeId};
+use crate::flow::{ButtonAction, Flow, Node, NodeId, SendMessage};
 
 /// Safety net within one call: a flow that keeps moving without sending or
 /// waiting is a bug. Loop guards across calls (steps per run, runs per
@@ -105,6 +104,8 @@ pub struct ContactSnapshot {
 pub enum Input {
     /// A new run begins at the flow's start.
     Start,
+    /// Continue from a button in this version, independent of the current step.
+    Tap { node: NodeId, button: uuid::Uuid },
 }
 
 /// Work for the caller, committed together with the new state.
@@ -123,7 +124,7 @@ pub enum Effect {
     /// regular message) is the channel messaging policy's decision.
     SendMessage {
         node: NodeId,
-        message: Message,
+        message: SendMessage,
     },
 }
 
@@ -170,6 +171,27 @@ pub fn step(
     input: Input,
 ) -> Result<Step, StepError> {
     let mut next = match input {
+        Input::Tap { node, button } if state.status.is_active() => {
+            let Some(Node::SendMessage(message)) = flow.nodes.get(&node) else {
+                return Err(StepError::UnknownNode(node));
+            };
+            let Some(ButtonAction::Postback { next }) = message
+                .buttons
+                .iter()
+                .find(|b| b.id == button)
+                .map(|b| &b.action)
+            else {
+                return Err(StepError::NotApplicable {
+                    status: state.status,
+                });
+            };
+            *next
+        }
+        Input::Tap { .. } => {
+            return Err(StepError::NotApplicable {
+                status: state.status,
+            });
+        }
         Input::Start => {
             if state.status != RunStatus::Running || state.current_node.is_some() {
                 return Err(StepError::NotApplicable {
@@ -202,7 +224,7 @@ pub fn step(
             Node::SendMessage(m) => {
                 effects.push(Effect::SendMessage {
                     node: id,
-                    message: m.message(),
+                    message: m.clone(),
                 });
                 m.next
             }
@@ -221,8 +243,7 @@ pub fn step(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::flow::{Button, ButtonAction, SendMessage};
-    use dmchat_content as content;
+    use crate::flow::Button;
     use uuid::Uuid;
 
     fn id(n: u128) -> Uuid {
@@ -268,25 +289,19 @@ mod tests {
             out.executed,
             [(id(1), "send_message"), (id(2), "send_message")]
         );
-        assert_eq!(
-            out.effects,
-            [
-                Effect::SendMessage {
-                    node: id(1),
-                    message: content::Message {
-                        text: "first".into(),
-                        buttons: vec![content::Button::url("Open", "https://example.com")]
-                    }
-                },
-                Effect::SendMessage {
-                    node: id(2),
-                    message: content::Message {
-                        text: "second".into(),
-                        buttons: vec![content::Button::url("Open", "https://example.com")]
-                    }
-                },
-            ]
-        );
+        assert_eq!(out.effects.len(), 2);
+        for (effect, expected) in out.effects.iter().zip(["first", "second"]) {
+            let Effect::SendMessage { message, .. } = effect else {
+                panic!("expected message")
+            };
+            assert_eq!(message.text, expected);
+            assert_eq!(
+                message.buttons[0].action,
+                ButtonAction::Url {
+                    url: "https://example.com".into()
+                }
+            );
+        }
     }
 
     #[test]

@@ -15,7 +15,6 @@
 use anyhow::{Context, Result};
 use chrono::Duration;
 use dmchat_core::{
-    messaging::{self, Delivery},
     route::{self, Decision, Event, Policy},
     trigger::{Comment, CommentTrigger, LiveTrigger, PostScope},
 };
@@ -23,15 +22,14 @@ use dmchat_db::{
     automation::{self, CommentTriggerRow},
     contact,
     inbound::{self, CommentEvent},
-    run::{self, NewOutbound, NewRun},
+    run::{self, NewRun},
 };
-use dmchat_flow_engine::{ContactSnapshot, Effect, Flow, FlowOrigin, Input, RunState, step};
-use dmchat_jobs::{Job, NewJob, kind};
-use serde_json::json;
+use dmchat_flow_engine::{ContactSnapshot, Flow, FlowOrigin, Input, RunState, step};
+use dmchat_jobs::Job;
 use sqlx::PgConnection;
 use uuid::Uuid;
 
-use super::routing;
+use super::{execution, routing};
 use crate::{Outcome, WorkerContext};
 
 /// How long to wait before retrying when the contact's lock is taken.
@@ -83,7 +81,7 @@ pub async fn handle(ctx: &WorkerContext, conn: &mut PgConnection, job: &Job) -> 
         live.retain(|t| t.automation_id != gone);
     };
     match decision {
-        Decision::Record | Decision::PauseContact { .. } => {
+        Decision::ContinueTap { .. } | Decision::Record | Decision::PauseContact { .. } => {
             inbound::mark_comment(conn, account_id, id, "recorded", None).await?;
         }
         Decision::Hold(reason) => {
@@ -152,16 +150,7 @@ async fn start_run(
     let Some(flow) = automation::flow_version(conn, account_id, flow_version_id).await? else {
         return Ok(None);
     };
-    // The newer run always wins (ADR-0003): free the contact's single active
-    // run slot before inserting this one.
-    if let Some(previous) =
-        run::cancel_active(conn, account_id, comment.contact_id, "superseded", now).await?
-    {
-        tracing::debug!(%account_id, run_id = %previous, "run superseded");
-    }
-    // Messages of earlier runs still queued are withdrawn too: Release 0 runs
-    // usually complete at once, while their sends wait in the outbox.
-    run::withdraw_pending(conn, account_id, comment.contact_id, "superseded", true).await?;
+    execution::supersede(conn, account_id, comment.contact_id, now).await?;
     let identity = contact::identity(
         conn,
         account_id,
@@ -219,116 +208,21 @@ async fn start_run(
         now,
     )
     .await?;
-    if !policy.allows_steps(0, step.executed.len()) {
-        // Loop guard: log the steps allowed, then stop before any effect.
-        let allowed = usize::try_from(policy.max_steps_per_run).unwrap_or(usize::MAX);
-        for (node_id, node_type) in step.executed.iter().take(allowed) {
-            run::log_step(conn, account_id, run_id, *node_id, node_type, now).await?;
-        }
-        run::stop(conn, account_id, run_id, "max_steps_per_run", now).await?;
-        tracing::warn!(%account_id, %run_id, "run stopped by the steps-per-run guard");
-        return Ok(Some(run_id));
-    }
-    for (node_id, node_type) in &step.executed {
-        run::log_step(conn, account_id, run_id, *node_id, node_type, now).await?;
-    }
-    let mut private_reply_used = false;
-    for (index, effect) in step.effects.iter().enumerate() {
-        let (node, kind, comment_id, content) = match effect {
-            Effect::LikeComment { node } => {
-                (*node, "like", Some(comment.comment_id.as_str()), None)
-            }
-            Effect::PublicReply { node, variants } => {
-                let text = (ctx.choose_reply)(variants).context("public reply has no variants")?;
-                (
-                    *node,
-                    "public_reply",
-                    // Keep public replies on the root of the thread.
-                    Some(comment.parent_id.as_deref().unwrap_or(&comment.comment_id)),
-                    Some(json!({"text": text})),
-                )
-            }
-            Effect::SendMessage { node, message } => {
-                let delivery =
-                    messaging::next_delivery(Some(&comment.comment_id), private_reply_used);
-                let (kind, comment_id) = match delivery {
-                    Delivery::PrivateReply { .. } => {
-                        private_reply_used = true;
-                        run::use_private_reply(conn, account_id, run_id).await?;
-                        ("private_reply", Some(comment.comment_id.as_str()))
-                    }
-                    Delivery::Direct => ("message", None),
-                };
-                (
-                    *node,
-                    kind,
-                    comment_id,
-                    Some(serde_json::to_value(message)?),
-                )
-            }
-        };
-        let key = format!("run:{run_id}:effect:{index}");
-        let Some(outbound_id) = run::enqueue_outbound(
-            conn,
+    execution::apply(
+        ctx,
+        conn,
+        execution::Execution {
             account_id,
-            NewOutbound {
-                channel_account_id: comment.channel_account_id,
-                contact_id: comment.contact_id,
-                run_id: Some(run_id),
-                node_id: Some(node),
-                kind,
-                idempotency_key: &key,
-                comment_id,
-                content: content.as_ref(),
-            },
-            now,
-        )
-        .await?
-        else {
-            continue;
-        };
-        enqueue_send(
-            conn,
-            account_id,
-            comment.channel_account_id,
-            comment.contact_id,
-            outbound_id,
-            now,
-        )
-        .await?;
-    }
-    Ok(Some(run_id))
-}
-
-/// One contact on one Instagram account receives its effects in order, across
-/// runs, throttling and pacing: a postponed or retried head send holds back
-/// the later ones.
-fn send_partition_key(channel_account_id: Uuid, contact_id: Uuid) -> String {
-    format!("send:{channel_account_id}:{contact_id}")
-}
-
-async fn enqueue_send(
-    conn: &mut PgConnection,
-    account_id: Uuid,
-    channel_account_id: Uuid,
-    contact_id: Uuid,
-    outbound_id: Uuid,
-    now: chrono::DateTime<chrono::Utc>,
-) -> Result<()> {
-    use sqlx::Connection;
-    let mut tx = conn.begin().await?;
-    dmchat_jobs::enqueue(
-        &mut tx,
-        NewJob::system(
-            kind::SEND_OUTBOUND,
-            json!({ "outbound_message_id": outbound_id }),
-            now,
-        )
-        .account(account_id)
-        .partition(send_partition_key(channel_account_id, contact_id)),
-        now,
+            run_id,
+            flow_version_id,
+            contact_id: comment.contact_id,
+            channel_account_id: comment.channel_account_id,
+            comment: Some(comment),
+            done: 0,
+        },
+        policy,
+        step,
     )
     .await?;
-    tx.commit().await?;
-    Ok(())
+    Ok(Some(run_id))
 }

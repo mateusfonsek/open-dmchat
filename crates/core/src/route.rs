@@ -3,7 +3,7 @@
 //!
 //! Rules, first match wins:
 //!
-//! 1. Tap → continue from the button's target. *(added with taps)*
+//! 1. Tap → continue from the button's target.
 //! 2. Pending question → the message is the answer. *(added with questions)*
 //! 3. **Trigger** → start a new run. When several triggers match, only the
 //!    most specific fires (specific post over any post); ties go to the most
@@ -32,6 +32,9 @@ use crate::trigger::{Comment, LiveTrigger, PostScope};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
     Comment(Comment),
+    Tap {
+        run_id: Uuid,
+    },
     /// A message the Instagram account sent to the contact, echoed back by
     /// the channel. `ours` is true when it is one of DMChat's sends (its
     /// platform message id is in the outbox).
@@ -102,6 +105,9 @@ impl ContactState {
 /// What to do with an inbound event.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Decision {
+    ContinueTap {
+        resume: bool,
+    },
     /// Start a new run of the automation that owns the trigger, cancelling
     /// the contact's active run (`supersedes`) with the reason `superseded`.
     StartRun {
@@ -152,6 +158,18 @@ pub fn route(event: &Event, contact: &ContactState, live_triggers: &[LiveTrigger
             until: contact.now + contact.policy.human_reply_pause,
             cancel_run: contact.active_run,
         },
+        Event::Tap { run_id } => {
+            let resume = contact.active_run == Some(*run_id);
+            if contact.is_paused() {
+                Decision::Hold(HoldReason::Paused)
+            } else if !resume
+                && contact.runs_in_last_hour >= contact.policy.max_runs_per_contact_per_hour
+            {
+                Decision::Hold(HoldReason::MaxRunsPerHour)
+            } else {
+                Decision::ContinueTap { resume }
+            }
+        }
         Event::Comment(comment) => {
             let Some(live) = most_specific(comment, live_triggers) else {
                 return Decision::Record;
