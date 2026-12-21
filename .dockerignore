@@ -1,0 +1,9 @@
+**
+!Cargo.toml
+!Cargo.lock
+!crates/
+!web/
+!Caddyfile
+web/node_modules
+web/dist
+**/.env*

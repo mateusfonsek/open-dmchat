@@ -3,10 +3,31 @@
 Open-source, multi-tenant Instagram DM automation: comments, messages and
 button taps start automations that reply on the owner's behalf. Self-hostable
 anywhere that runs a container, Postgres and static files. Licensed under the
-AGPL-3.0.
+[AGPL-3.0](LICENSE).
 
 Domain vocabulary lives in [`GLOSSARY.md`](GLOSSARY.md); settled decisions in
 [`docs/adr/`](docs/adr/).
+
+## Release 0 and quick start
+
+Release 0 targets private deployments with tester accounts. Its scope includes
+sign-in and Account switching, a comment-to-DM Quick Automation with keyword
+matching, optional public replies and a follow gate, link buttons and Activity.
+Features are landing incrementally.
+
+With Docker Compose, a public hostname and ports 80 and 443 available, run
+the following from the checkout. Use the [Meta app guide](docs/meta-app-setup.md)
+to obtain the app settings and the [self-hosting guide](docs/self-hosting.md)
+for key generation and the environment reference.
+
+```sh
+umask 077
+cp -n .env.self-host.example .env.self-host  # first install only, fill in all values
+docker compose --env-file .env.self-host -f compose.self-host.yml up -d --build --wait
+```
+
+Open your HTTPS origin and finish webhook verification before signing in.
+The default `docker-compose.yml` runs only the development database.
 
 ## Development
 
@@ -20,25 +41,9 @@ cargo run --bin worker        # background jobs
 cd web && npm ci && npm run dev # UI and /api proxy on :5173
 ```
 
-Meta needs a public HTTPS URL to deliver webhooks: expose the local API with
-any HTTPS tunnel and register `https://<your-tunnel>/webhooks/instagram` as the
-callback URL, with `WEBHOOK_VERIFY_TOKEN` as the verify token.
-
-### Sign-in setup
-
-Generate a private 32-byte instance key with `openssl rand -hex 32` for
-`TOKEN_ENCRYPTION_KEY`. Preserve it across restarts. Set `META_APP_ID` and
-`META_LOGIN_CONFIG_ID` for Facebook Login for Business with a non-expiring
-system-user grant and the permissions in [ADR-0007](docs/adr/0007-instagram-api-with-unified-login.md).
-
-Serve `web/dist` (built with `npm run build` in `web/`) and reverse proxy
-both `/api/*` and `/webhooks/instagram` to the `api` container on the same
-origin. Forward both GET verification requests and POST deliveries to the
-webhook route. Set `PUBLIC_URL` to that origin, for example
-`https://app.example.com`, and register its exact `/api/auth/callback` URL
-with Meta. Keep `COOKIE_SECURE=true` (default). Only local HTTP development
-accepts `false`. The Vite proxy uses `http://localhost:5173/api/auth/callback`.
-Sessions last 30 days. OAuth state expires in 10 minutes.
+For public HTTPS callbacks and secure cookies, follow the
+[local tunnel guide](docs/self-hosting.md#local-development-with-any-https-tunnel).
+Use `openssl rand -hex 32` to generate `TOKEN_ENCRYPTION_KEY` once.
 
 Run API and worker as a database owner without superuser or BYPASSRLS.
 Compose creates this role on a fresh volume. For a volume from before sign-in,
