@@ -133,6 +133,16 @@ async fn tap(app: &TestApp, mid: &str, payload: &str) {
     let delivery = fixtures::delivery(vec![json!({"id": IG, "messaging": [item]})]);
     assert_eq!(app.post_webhook(&delivery).await.status, 200);
     app.drain_jobs().await;
+    // The lookup takes a Graph slot of the Instagram account like a send, so
+    // the next message goes out one send interval later.
+    settle(app).await;
+}
+
+async fn settle(app: &TestApp) {
+    for _ in 0..2 {
+        app.advance(Duration::seconds(5));
+        app.drain_jobs().await;
+    }
 }
 
 async fn rows<T>(app: &TestApp, owner: &Owner, sql: &str) -> Vec<T>
@@ -284,7 +294,7 @@ async fn a_consent_error_routes_to_the_request(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
-async fn a_temporary_lookup_failure_retries_the_tap(pool: PgPool) {
+async fn a_throttled_lookup_cools_down_every_send_then_resumes(pool: PgPool) {
     let app = TestApp::new(pool).await;
     let (owner, welcome) = gated(&app).await;
     fails(
@@ -299,22 +309,153 @@ async fn a_temporary_lookup_failure_retries_the_tap(pool: PgPool) {
     fails(&app, graph_error(4, None));
     follows(&app, true);
     tap(&app, "tap-1", &welcome).await;
+    // A 5xx, then an app-wide rate limit: the run waits at the condition.
+    assert_eq!(lookups(&app).len(), 2);
     assert_eq!(sends(&app).len(), 1);
-    assert!(tap_runs(&app, &owner).await.is_empty());
-    let pending: Vec<(String,)> = rows(&app, &owner, "SELECT status FROM message_event").await;
-    assert_eq!(pending, [("pending".to_owned(),)]);
-    for _ in 0..2 {
-        app.advance(Duration::minutes(1));
+    assert_eq!(
+        tap_runs(&app, &owner).await,
+        [run("running", &["condition"])]
+    );
+    let taps: Vec<(String,)> = rows(&app, &owner, "SELECT status FROM message_event").await;
+    assert_eq!(taps, [("started_run".to_owned(),)]);
+
+    // Another contact comments during the cooldown: their private reply
+    // waits for it too.
+    let other = Comment::new("other-comment", "link").by("9000000000000002");
+    assert_eq!(app.post_webhook(&other.delivery(IG)).await.status, 200);
+    app.drain_jobs().await;
+    settle(&app).await;
+    assert_eq!(sends(&app).len(), 1);
+
+    for _ in 0..12 {
+        app.advance(Duration::seconds(10));
         app.drain_jobs().await;
     }
     let sent = sends(&app);
-    assert_eq!(sent.len(), 2);
-    assert_eq!(text(&sent[1]), LINK);
+    assert_eq!(sent.len(), 3);
+    let texts: Vec<String> = sent[1..].iter().map(text).collect();
+    assert!(texts.contains(&LINK.to_owned()), "{texts:?}");
     assert_eq!(lookups(&app).len(), 3);
     assert_eq!(
         tap_runs(&app, &owner).await,
         [run("completed", &["condition", "send_message"])]
     );
+}
+
+/// Claims and handles jobs in the background until the held Graph call is in
+/// flight, then lets the caller go on while it stays open.
+async fn hold_lookup(
+    app: &TestApp,
+    payload: &str,
+) -> (dmchat_test_support::Hold, tokio::task::JoinHandle<()>) {
+    let hold = app.graph.hold(GraphMethod::Get, PROFILE);
+    app.advance(Duration::seconds(5));
+    let item = json!({
+        "sender": {"id": fixtures::CONTACT_ID},
+        "recipient": {"id": IG},
+        "postback": {"mid": "held", "title": "Tap", "payload": payload}
+    });
+    let delivery = fixtures::delivery(vec![json!({"id": IG, "messaging": [item]})]);
+    assert_eq!(app.post_webhook(&delivery).await.status, 200);
+    let ctx = app.worker_context();
+    let worker =
+        tokio::spawn(
+            async move { while dmchat_worker::run_once(&ctx).await.unwrap().is_some() {} },
+        );
+    hold.started().await;
+    (hold, worker)
+}
+
+#[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
+async fn a_slow_lookup_does_not_hold_back_other_contacts(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let (_owner, welcome) = gated(&app).await;
+    follows(&app, true);
+    let (hold, worker) = hold_lookup(&app, &welcome).await;
+
+    // While Instagram has not answered, another contact's private reply goes
+    // out: the lookup holds no lock and no transaction.
+    app.advance(Duration::seconds(5));
+    let other = Comment::new("other-comment", "link").by("9000000000000002");
+    assert_eq!(app.post_webhook(&other.delivery(IG)).await.status, 200);
+    app.drain_jobs().await;
+    let sent = sends(&app);
+    assert_eq!(sent.len(), 2);
+    assert_eq!(
+        sent[1].body.as_ref().unwrap()["recipient"],
+        json!({"comment_id": "other-comment"})
+    );
+
+    hold.release();
+    worker.await.unwrap();
+    settle(&app).await;
+    let sent = sends(&app);
+    assert_eq!(sent.len(), 3);
+    assert_eq!(text(&sent[2]), LINK);
+}
+
+#[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
+async fn a_lookup_answer_is_dropped_once_the_run_moved_on(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let (owner, welcome) = gated(&app).await;
+    follows(&app, true);
+    let (hold, worker) = hold_lookup(&app, &welcome).await;
+    // The owner deactivates the automation while Instagram is answering.
+    let automations: Vec<(Uuid,)> = rows(&app, &owner, "SELECT id FROM automation").await;
+    let deactivated = app
+        .with_cookie(
+            "POST",
+            &format!(
+                "/api/accounts/{}/automations/{}/deactivate",
+                owner.account, automations[0].0
+            ),
+            &owner.cookie,
+        )
+        .await;
+    assert_eq!(deactivated.status, 200, "{}", deactivated.text());
+    hold.release();
+    worker.await.unwrap();
+    settle(&app).await;
+    assert_eq!(sends(&app).len(), 1);
+    assert_eq!(lookups(&app).len(), 1);
+    let runs: Vec<(String, Option<String>)> = rows(
+        &app,
+        &owner,
+        "SELECT status, cancel_reason FROM run WHERE origin_comment_id IS NULL",
+    )
+    .await;
+    assert_eq!(
+        runs,
+        [("cancelled".into(), Some("automation_deactivated".into()))]
+    );
+}
+
+#[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
+async fn a_tap_on_an_unreadable_flow_is_settled_as_invalid(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let (owner, welcome) = gated(&app).await;
+    // Corrupt the stored version as its owner (versions are immutable).
+    let mut tx = app.migrator.begin().await.unwrap();
+    for sql in [
+        "ALTER TABLE flow_version DISABLE TRIGGER USER",
+        "ALTER TABLE flow_version NO FORCE ROW LEVEL SECURITY",
+        "UPDATE flow_version SET flow = flow - 'nodes'",
+        "ALTER TABLE flow_version FORCE ROW LEVEL SECURITY",
+        "ALTER TABLE flow_version ENABLE TRIGGER USER",
+    ] {
+        sqlx::query(sql).execute(&mut *tx).await.unwrap();
+    }
+    tx.commit().await.unwrap();
+    tap(&app, "tap-1", &welcome).await;
+    assert_eq!(sends(&app).len(), 1);
+    assert!(lookups(&app).is_empty());
+    let taps: Vec<(String, Option<String>)> = rows(
+        &app,
+        &owner,
+        "SELECT status, hold_reason FROM message_event",
+    )
+    .await;
+    assert_eq!(taps, [("recorded".into(), Some("invalid_payload".into()))]);
 }
 
 #[sqlx::test(migrator = "dmchat_db::MIGRATOR")]

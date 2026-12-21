@@ -21,3 +21,14 @@ pub async fn try_lock_partition(
         .fetch_one(conn)
         .await
 }
+
+/// Takes the transaction-scoped advisory lock of a partition, waiting for it
+/// (`pg_advisory_xact_lock`). For a job that already holds the head of its
+/// partition and must not lose work it did outside the transaction.
+pub async fn lock_partition(conn: &mut PgConnection, partition_key: &str) -> sqlx::Result<()> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(partition_key)
+        .execute(conn)
+        .await?;
+    Ok(())
+}

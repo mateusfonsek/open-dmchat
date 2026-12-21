@@ -19,11 +19,7 @@ use dmchat_db::{
 };
 use uuid::Uuid;
 
-use super::{
-    execution,
-    lookup::{self, Driven, Subject},
-    routing,
-};
+use super::{execution, routing};
 use crate::{Outcome, WorkerContext};
 
 /// How long to wait before retrying when the contact's lock is taken.
@@ -61,10 +57,8 @@ pub async fn handle(
     }
     let now = ctx.clock.now();
     if let Some(payload) = &message.tap_payload {
-        let can_retry = job.attempts + 1 < job.max_attempts;
         let (status, run_id, hold) =
-            match handle_tap(ctx, conn, account_id, &message, payload, can_retry).await? {
-                Tap::Retry(reason) => return Ok(Outcome::Retry(reason)),
+            match handle_tap(ctx, conn, account_id, &message, payload).await? {
                 Tap::Held(reason) => ("recorded", None, Some(reason)),
                 Tap::Ran { run_id, resumed } => (
                     if resumed {
@@ -121,8 +115,6 @@ enum Tap {
         run_id: Uuid,
         resumed: bool,
     },
-    /// A live lookup failed temporarily: retry the job.
-    Retry(&'static str),
 }
 
 const INVALID_PAYLOAD: &str = "invalid_payload";
@@ -133,9 +125,8 @@ async fn handle_tap(
     account_id: Uuid,
     message: &inbound::MessageEvent,
     payload: &str,
-    can_retry: bool,
 ) -> Result<Tap> {
-    use dmchat_flow_engine::{ContactSnapshot, Flow, FlowOrigin, Input, RunState, RunStatus};
+    use dmchat_flow_engine::{ContactSnapshot, Flow, FlowOrigin, Input, RunState, RunStatus, step};
     let Some(tap) = ctx.token_key.verify_tap(payload) else {
         tracing::warn!(%account_id, event_id = %message.id, "ignoring invalid tap signature");
         return Ok(Tap::Held(INVALID_PAYLOAD));
@@ -162,7 +153,7 @@ async fn handle_tap(
     };
     // A run started by a tap carries on the loop counts of the run that sent
     // the button (ADR-0002: the tap continues that flow).
-    let visits = lookup::visits_from_json(source.visits);
+    let visits = execution::visits_from_json(source.visits);
     let run_state = if resume {
         RunState {
             status: RunStatus::parse(&source.status).context("unknown run status")?,
@@ -181,7 +172,12 @@ async fn handle_tap(
             .context("tap has no identity")?
             .1,
     };
-    let flow: Flow = serde_json::from_value(source.flow)?;
+    // A stored flow that cannot be read is settled once, like an invalid one;
+    // its contents are not logged.
+    let Ok(flow) = serde_json::from_value::<Flow>(source.flow) else {
+        tracing::warn!(%account_id, %flow_version_id, "tap flow cannot be decoded");
+        return Ok(Tap::Held(INVALID_PAYLOAD));
+    };
     if let Err(errors) = flow.validate(FlowOrigin::Comment) {
         tracing::warn!(%account_id, %flow_version_id, ?errors, "invalid tap flow");
         return Ok(Tap::Held(INVALID_PAYLOAD));
@@ -190,16 +186,8 @@ async fn handle_tap(
         node: tap.node_id,
         button: tap.button_id,
     };
-    let subject = Subject {
-        account_id,
-        contact_id,
-        channel_account_id,
-        can_retry,
-    };
-    let driven = lookup::drive(ctx, conn, &subject, &flow, &run_state, &snapshot, input).await?;
-    let (step, failure) = match driven {
-        Ok(Driven::Done { step, failure }) => (step, failure),
-        Ok(Driven::Retry(reason)) => return Ok(Tap::Retry(reason)),
+    let step = match step(&flow, &run_state, &snapshot, input) {
+        Ok(step) => step,
         Err(error) => {
             tracing::warn!(%account_id, %flow_version_id, %error, "cannot continue tap");
             return Ok(Tap::Held(INVALID_PAYLOAD));
@@ -208,9 +196,9 @@ async fn handle_tap(
     let status = step.state.status.as_str();
     let ended = !step.state.status.is_active();
     let current_node_id = step.state.current_node;
-    let visits = lookup::visits_to_json(&step.state.visits);
-    let (run_id, done) = if resume {
-        run::advance(
+    let visits = execution::visits_to_json(&step.state.visits);
+    let (run_id, done, wait_seq) = if resume {
+        let wait_seq = run::advance(
             conn,
             account_id,
             tap.run_id,
@@ -219,12 +207,16 @@ async fn handle_tap(
                 current_node_id,
                 ended,
                 visits: &visits,
-                error: failure,
+                error: None,
             },
             now,
         )
         .await?;
-        (tap.run_id, u32::try_from(source.steps).unwrap_or(u32::MAX))
+        (
+            tap.run_id,
+            u32::try_from(source.steps).unwrap_or(u32::MAX),
+            wait_seq,
+        )
     } else {
         execution::supersede(conn, account_id, contact_id, now).await?;
         let id = run::insert(
@@ -237,14 +229,14 @@ async fn handle_tap(
                 status,
                 current_node_id,
                 origin_comment_id: None,
-                error: failure,
+                error: None,
                 visits: Some(&visits),
             },
             ended,
             now,
         )
         .await?;
-        (id, 0)
+        (id, 0, 0)
     };
     execution::apply(
         ctx,
@@ -257,6 +249,7 @@ async fn handle_tap(
             run_id,
             comment: None,
             done,
+            wait_seq,
         },
         &state.policy,
         step,

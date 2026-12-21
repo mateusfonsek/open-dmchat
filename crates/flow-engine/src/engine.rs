@@ -7,10 +7,10 @@
 //!
 //! A run only ever waits on questions and delays (ADR-0002). A condition
 //! reads facts that are looked up live (e.g. the follow status): `step` stops
-//! at the condition with an [`Effect::LookUp`] and the run still `running`;
-//! the caller looks the facts up and calls `step` again, in the same
-//! transaction, with [`Input::Facts`]. A lookup is never a wait: the run is
-//! never stored at a lookup.
+//! at the condition with an [`Effect::LookUp`] and the run still `running`
+//! there. The runtime stores it so, looks the facts up outside any
+//! transaction and calls `step` again with [`Input::Facts`] if the run has
+//! not moved on (its `wait_seq`). A lookup is not a wait on the contact.
 //!
 //! Extension points:
 //!

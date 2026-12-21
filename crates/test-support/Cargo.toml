@@ -20,13 +20,13 @@ dmchat-worker.workspace = true
 http-body-util.workspace = true
 serde_json.workspace = true
 sqlx.workspace = true
+tokio.workspace = true
 tower.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
 tracing.workspace = true
 tracing-subscriber.workspace = true
-tokio.workspace = true
 
 [lints]
 workspace = true

@@ -580,19 +580,21 @@ pub struct Advance<'a> {
     pub error: Option<&'a str>,
 }
 
-/// Records where a resumed run stands after a step.
+/// Records where a resumed run stands after a step. Returns its new
+/// `wait_seq`.
 pub async fn advance(
     conn: &mut PgConnection,
     account_id: Uuid,
     run_id: Uuid,
     run: Advance<'_>,
     now: DateTime<Utc>,
-) -> sqlx::Result<()> {
-    sqlx::query(
+) -> sqlx::Result<i32> {
+    sqlx::query_scalar(
         "UPDATE run SET status = $3, current_node_id = $4, wait_seq = wait_seq + 1,
                         updated_at = $5, ended_at = CASE WHEN $6 THEN $5 END, visits = $7,
                         error = coalesce($8, error)
-          WHERE account_id = $1 AND id = $2",
+          WHERE account_id = $1 AND id = $2
+         RETURNING wait_seq",
     )
     .bind(account_id)
     .bind(run_id)
@@ -602,7 +604,51 @@ pub async fn advance(
     .bind(run.ended)
     .bind(run.visits)
     .bind(run.error)
-    .execute(conn)
-    .await?;
-    Ok(())
+    .fetch_one(conn)
+    .await
+}
+
+/// A run stopped at a condition, as its lookup job needs it.
+#[derive(Debug, Clone, FromRow)]
+pub struct LookupRun {
+    pub automation_id: Uuid,
+    pub flow_version_id: Uuid,
+    pub flow: Value,
+    pub status: String,
+    pub current_node_id: Option<Uuid>,
+    pub wait_seq: i32,
+    pub visits: Value,
+    pub origin_comment_id: Option<String>,
+    pub private_reply_used: bool,
+    pub steps: i64,
+}
+
+/// The run of a lookup, if its automation is still active. With `lock`, the
+/// run row is locked until the transaction ends.
+pub async fn lookup_run(
+    conn: &mut PgConnection,
+    account_id: Uuid,
+    run_id: Uuid,
+    lock: bool,
+) -> sqlx::Result<Option<LookupRun>> {
+    let lock = if lock {
+        "FOR SHARE OF a FOR UPDATE OF r"
+    } else {
+        ""
+    };
+    sqlx::query_as(&format!(
+        "SELECT r.automation_id, r.flow_version_id, v.flow, r.status, r.current_node_id,
+                r.wait_seq, r.visits, r.origin_comment_id, r.private_reply_used,
+                (SELECT count(*) FROM step_execution s
+                  WHERE s.account_id = r.account_id AND s.run_id = r.id) AS steps
+           FROM run r
+           JOIN automation a ON a.account_id = r.account_id AND a.id = r.automation_id
+           JOIN flow_version v ON v.account_id = r.account_id AND v.id = r.flow_version_id
+          WHERE r.account_id = $1 AND r.id = $2 AND a.status = 'active'
+          {lock}"
+    ))
+    .bind(account_id)
+    .bind(run_id)
+    .fetch_optional(conn)
+    .await
 }

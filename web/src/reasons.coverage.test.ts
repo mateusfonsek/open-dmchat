@@ -27,7 +27,9 @@ function storedReasons(): Set<string> {
 		/Rejection::\w+ => "([^"]+)"/g,
 		/\) => Some\("([^"]+)"\)/g,
 		/HoldReason::\w+ => "([^"]+)"/g,
-		/\bFailure::(?:Fail|Retry)\(\s*"([^"]+)"/g,
+		/\bAnswer::(?:Fail|Retry)\(\s*"([^"]+)"/g,
+		/\bfail\("([^"]+)"\)/g,
+		/\.record\(conn, "([^"]+)"\)/g,
 		/\bTap::Held\(\s*"([^"]+)"/g,
 		// Named reasons, e.g. AUTOMATION_DELETED or NO_CHANNEL_ACCOUNT.
 		/const (?:AUTOMATION_\w+|DELIVERY_UNKNOWN_\w+|NO_CHANNEL_ACCOUNT|ACCESS_LOST|INVALID_PAYLOAD): &str =\s*"([^"]+)"/g,
@@ -63,6 +65,7 @@ it("has an English and a Portuguese text for every reason the backend stores", (
 		"Instagram access lost: sign in again",
 		"inactive_automation",
 		"invalid_payload",
+		"stored flow version is not a valid flow",
 	])
 		expect(reasons).toContain(known);
 	const missing = [...reasons].filter(

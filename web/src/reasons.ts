@@ -61,6 +61,10 @@ export const REASONS: Record<string, Record<Language, string>> = {
 		en: "Instagram refused DMChat’s access; sign in again",
 		"pt-BR": "O Instagram recusou o acesso do DMChat; entre novamente",
 	},
+	"stored flow version is not a valid flow": {
+		en: "The automation’s saved flow couldn’t be read",
+		"pt-BR": "Não foi possível ler o fluxo salvo da automação",
+	},
 	// Send failure reasons.
 	"private reply already used": {
 		en: "This comment already got its private reply",

@@ -24,3 +24,11 @@ pub const SEND_OUTBOUND: &str = "send_outbound";
 /// [`PROCESS_COMMENT`], so a contact's comments and messages are handled one
 /// at a time in arrival order. Payload: `{"message_event_id": "<uuid>"}`.
 pub const PROCESS_MESSAGE: &str = "process_message";
+
+/// Look up the facts a run's condition reads (the follow status) and resume
+/// the run with them. Account job on the contact's partition, so the
+/// contact's later events wait for it; Meta is called with no transaction or
+/// lock held (ADR-0004), and the result is dropped unless the run still waits
+/// on this lookup (`wait_seq`).
+/// Payload: `{"run_id", "node_id", "wait_seq", "contact_id", "channel_account_id"}`.
+pub const RUN_LOOKUP: &str = "run_lookup";

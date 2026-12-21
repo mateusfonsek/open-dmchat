@@ -214,3 +214,20 @@ pub async fn record_tap(
     .await?;
     Ok(())
 }
+
+/// The comment with this platform id, e.g. the origin of a run.
+pub async fn find_comment(
+    conn: &mut PgConnection,
+    account_id: Uuid,
+    comment_id: &str,
+) -> sqlx::Result<Option<CommentEvent>> {
+    sqlx::query_as(
+        "SELECT id, channel_account_id, contact_id, comment_id, media_id, parent_id, text, status,
+                run_id
+           FROM comment_event WHERE account_id = $1 AND comment_id = $2",
+    )
+    .bind(account_id)
+    .bind(comment_id)
+    .fetch_optional(conn)
+    .await
+}

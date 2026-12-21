@@ -21,6 +21,27 @@ pub struct FakeGraph(Arc<Mutex<Inner>>);
 struct Inner {
     calls: Vec<GraphRequest>,
     scripted: HashMap<(GraphMethod, String), VecDeque<Reply>>,
+    held: HashMap<(GraphMethod, String), VecDeque<Hold>>,
+}
+
+/// A call held open by [`FakeGraph::hold`]: [`Hold::started`] resolves once
+/// the call is in flight, and the call answers after [`Hold::release`].
+#[derive(Debug, Clone, Default)]
+pub struct Hold {
+    started: Arc<tokio::sync::Notify>,
+    release: Arc<tokio::sync::Notify>,
+}
+
+impl Hold {
+    /// Waits until the held call is in flight.
+    pub async fn started(&self) {
+        self.started.notified().await;
+    }
+
+    /// Lets the held call answer.
+    pub fn release(&self) {
+        self.release.notify_one();
+    }
 }
 
 impl FakeGraph {
@@ -49,6 +70,20 @@ impl FakeGraph {
         self
     }
 
+    /// Holds the next `method path` call open until [`Hold::release`], e.g. to
+    /// prove that a slow Meta call blocks nothing else.
+    pub fn hold(&self, method: GraphMethod, path: &str) -> Hold {
+        let hold = Hold::default();
+        self.0
+            .lock()
+            .unwrap()
+            .held
+            .entry((method, path.to_owned()))
+            .or_default()
+            .push_back(hold.clone());
+        hold
+    }
+
     /// Every request received, in order.
     pub fn calls(&self) -> Vec<GraphRequest> {
         self.0.lock().unwrap().calls.clone()
@@ -66,6 +101,18 @@ impl FakeGraph {
 #[async_trait]
 impl GraphApi for FakeGraph {
     async fn call(&self, request: GraphRequest) -> Result<Value, GraphError> {
+        let key = (request.method, request.path.clone());
+        let hold = self
+            .0
+            .lock()
+            .unwrap()
+            .held
+            .get_mut(&key)
+            .and_then(VecDeque::pop_front);
+        if let Some(hold) = hold {
+            hold.started.notify_one();
+            hold.release.notified().await;
+        }
         let mut inner = self.0.lock().unwrap();
         let reply = inner
             .scripted

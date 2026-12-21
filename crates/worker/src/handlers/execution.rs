@@ -44,6 +44,9 @@ pub(super) struct Execution<'a> {
     pub contact_id: Uuid,
     pub comment: Option<&'a CommentEvent>,
     pub done: u32,
+    /// The run's `wait_seq` as just stored: a lookup job carries it, so its
+    /// result is dropped once the run moved on.
+    pub wait_seq: i32,
 }
 
 pub(super) async fn apply(
@@ -61,6 +64,7 @@ pub(super) async fn apply(
         contact_id,
         comment,
         done,
+        wait_seq,
     } = run;
     let now = ctx.clock.now();
     if !policy.allows_steps(done, step.executed.len()) {
@@ -80,8 +84,33 @@ pub(super) async fn apply(
     let mut private_reply_used = false;
     for (index, effect) in step.effects.iter().enumerate() {
         let (node, kind, comment_id, content) = match effect {
-            // Resolved by `lookup::drive` before the step reaches here.
-            Effect::LookUp { .. } => continue,
+            // Always the last effect: the run is stored `running` at the
+            // condition and a lookup job resumes it (ADR-0004: Meta is never
+            // called under the contact's lock).
+            Effect::LookUp { node, .. } => {
+                use sqlx::Connection;
+                let mut tx = conn.begin().await?;
+                dmchat_jobs::enqueue(
+                    &mut tx,
+                    NewJob::system(
+                        kind::RUN_LOOKUP,
+                        json!({
+                            "run_id": run_id,
+                            "node_id": node,
+                            "wait_seq": wait_seq,
+                            "contact_id": contact_id,
+                            "channel_account_id": channel_account_id,
+                        }),
+                        now,
+                    )
+                    .account(account_id)
+                    .partition(dmchat_jobs::contact_partition_key(account_id, contact_id)),
+                    now,
+                )
+                .await?;
+                tx.commit().await?;
+                continue;
+            }
             Effect::LikeComment { node } => (
                 *node,
                 "like",
@@ -192,4 +221,13 @@ async fn enqueue_send(
     .await?;
     tx.commit().await?;
     Ok(())
+}
+
+/// Visit counts as stored in `run.visits`.
+pub(super) fn visits_to_json(visits: &std::collections::BTreeMap<Uuid, u32>) -> serde_json::Value {
+    serde_json::to_value(visits).unwrap_or_default()
+}
+
+pub(super) fn visits_from_json(value: serde_json::Value) -> std::collections::BTreeMap<Uuid, u32> {
+    serde_json::from_value(value).unwrap_or_default()
 }

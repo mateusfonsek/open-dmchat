@@ -68,6 +68,7 @@ Cheat sheet:
 | Run jobs | `app.drain_jobs()` → `Vec<Handled>` (job + outcome or error) |
 | Time | `app.advance(Duration)`, `app.clock.set(..)`, `app.clock_now()` |
 | Meta answers | `app.graph.respond(..)`, `app.graph.fail(.., graph_error(code, subcode))`; unscripted calls answer `{}` |
+| A slow Meta call | `let hold = app.graph.hold(method, path)`; `hold.started().await` once in flight, `hold.release()` to answer |
 | Meta calls made | `app.graph.calls()`, `app.graph.calls_to(method, path)` |
 | Data setup | `app.seed_instagram_account(ig_id)`, `app.disconnect_account(id)` |
 | Signed-in owner | `app.sign_in_account(business, ig_id)` → `(cookie, account_id)`; `app.send_json(method, uri, &cookie, &body)` |
