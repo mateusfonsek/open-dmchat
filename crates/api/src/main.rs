@@ -19,9 +19,6 @@ async fn main() -> Result<()> {
     let pool = dmchat_db::connect(config.database_url.expose())
         .await
         .context("connecting to the database")?;
-    dmchat_db::migrate(&pool)
-        .await
-        .context("running migrations")?;
     dmchat_api::seed_templates(&pool)
         .await
         .context("seeding templates")?;

@@ -20,9 +20,6 @@ async fn main() -> Result<()> {
     let pool = dmchat_db::connect(&config.database_url)
         .await
         .context("connecting to the database")?;
-    dmchat_db::migrate(&pool)
-        .await
-        .context("running migrations")?;
 
     let ctx = WorkerContext {
         choose_reply: |variants| {

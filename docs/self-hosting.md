@@ -10,7 +10,7 @@ Caddy obtains and renews the HTTPS certificate. Only Caddy publishes ports.
    `cp -n .env.self-host.example .env.self-host` on first install.
 2. Set `PUBLIC_URL` to the HTTPS origin. Complete steps 1–2 of the
    [Meta app guide](meta-app-setup.md) for the three Meta settings.
-3. Run `openssl rand -hex 32` four times. Assign a different result to each
+3. Run `openssl rand -hex 32` five times. Assign a different result to each
    remaining blank variable. Keep the file private and back up the encryption
    key separately from Postgres. Losing it makes stored tokens unreadable.
 4. Start the stack and check the API and web app.
@@ -27,13 +27,42 @@ If startup fails, inspect `docker compose --env-file .env.self-host -f compose.s
 locally. Redact credentials and personal data before sharing diagnostics.
 
 On an empty database volume, Postgres creates the database and runs
-[`self-host-role.sql`](../scripts/self-host-role.sql). The application owns
-the database as `dmchat_app`, without superuser, BYPASSRLS or CREATEDB.
-Both binaries apply pending migrations on startup. The database and Caddy
+[`self-host-role.sql`](../scripts/self-host-role.sql), which creates two roles
+without superuser, BYPASSRLS or CREATEDB:
+
+- `dmchat_migrator` owns the database schema. The one-shot `migrate` service
+  runs the image's `migrate` command with it, applies pending migrations and
+  exits.
+- `dmchat_app` is the runtime role of the API and worker. Migrations grant it
+  only reading and writing rows, including on tables added by later
+  migrations. It owns nothing, so it cannot alter tables, switch row-level
+  security off or create objects. Both binaries refuse to start with a role
+  that could, or when a migration is not applied yet.
+
+The API and worker start only after `migrate` succeeds. The database and Caddy
 certificates persist across restarts. Back up Postgres before updating, then
 repeat the build and start command. Editing passwords in the file alone
 cannot change existing database roles. Rotate them in Postgres as well.
 Avoid `down -v` unless you intend to erase the volumes.
+
+### Upgrading a database created before the role split
+
+Earlier versions ran the API and worker as the owner of the schema. Before the
+first update past that change, add `MIGRATOR_DB_PASSWORD` to `.env.self-host`,
+then hand the schema to the new migrator role once:
+
+```sh
+docker compose --env-file .env.self-host -f compose.self-host.yml up -d --wait postgres
+docker compose --env-file .env.self-host -f compose.self-host.yml exec -T postgres \
+  psql -U postgres -d dmchat -v ON_ERROR_STOP=1 <<'SQL'
+\getenv migrator_password MIGRATOR_DB_PASSWORD
+CREATE ROLE dmchat_migrator LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB PASSWORD :'migrator_password';
+REASSIGN OWNED BY dmchat_app TO dmchat_migrator;
+REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+SQL
+```
+
+Then run the usual build and start command.
 
 ## Environment reference
 
@@ -46,9 +75,11 @@ there is no default. CI checks variable names with
 
 | Variable | Required by | Default | Purpose |
 |---|---|---|---|
-| `DATABASE_URL` | API and worker | — | Postgres URI for the restricted role. Compose constructs it internally. |
+| `DATABASE_URL` | API and worker | — | Postgres URI for the runtime role `dmchat_app`. Compose constructs it internally. |
+| `MIGRATION_DATABASE_URL` | `migrate` | — | Postgres URI for the migrator role `dmchat_migrator`, owner of the schema. Compose constructs it internally. |
 | `POSTGRES_PASSWORD` | Self-host Compose | — | Initial Postgres administrator password. |
-| `APP_DB_PASSWORD` | Self-host Compose | — | Initial application password. Use hex so it is safe in a URI. |
+| `MIGRATOR_DB_PASSWORD` | Self-host Compose | — | Initial password of `dmchat_migrator`. Use hex so it is safe in a URI. |
+| `APP_DB_PASSWORD` | Self-host Compose | — | Initial password of the runtime role `dmchat_app`. Use hex so it is safe in a URI. |
 | `PUBLIC_URL` | API and proxy | — | External origin, e.g. `https://app.example.com`, without path or trailing slash. Determines the OAuth callback. |
 | `META_APP_ID` | API | — | Deployment's Meta app ID. |
 | `META_APP_SECRET` | API | — | OAuth exchange, state signing and webhook signature verification. |
@@ -89,10 +120,16 @@ still cause a duplicate. There is no end-to-end exactly-once guarantee.
 
 ## Run the image and static files separately
 
-Build with `docker build -t dmchat .`. Run `docker run --env-file ../dmchat.env dmchat api`
-or `docker run --env-file ../dmchat.env dmchat worker` with the required
-binary settings above, including a reachable `DATABASE_URL`. Protect the
-runtime file outside the checkout. The default command is `api`. Attach
+Build with `docker build -t dmchat .`. Create the two roles as in
+[`self-host-role.sql`](../scripts/self-host-role.sql), with the migrator
+owning the database. On every update, first run
+`docker run --env-file ../dmchat-migrate.env dmchat migrate` with
+`MIGRATION_DATABASE_URL`, then
+`docker run --env-file ../dmchat.env dmchat api`
+and `docker run --env-file ../dmchat.env dmchat worker` with the required
+binary settings above, including a reachable `DATABASE_URL` for the runtime
+role. Keep the migrator credentials out of the runtime file. Protect both
+files outside the checkout. The default command is `api`. Attach
 the API to the proxy network on port 8080. Extract the static build with
 
 ```sh

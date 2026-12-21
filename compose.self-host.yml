@@ -7,6 +7,7 @@ services:
     environment:
       POSTGRES_DB: dmchat
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?required}
+      MIGRATOR_DB_PASSWORD: ${MIGRATOR_DB_PASSWORD:?required}
       APP_DB_PASSWORD: ${APP_DB_PASSWORD:?required}
     volumes:
       - database:/var/lib/postgresql/data
@@ -17,14 +18,28 @@ services:
       timeout: 5s
       retries: 30
 
-  api:
+  # Applies pending migrations as the schema owner, then exits. api and
+  # worker start only after it succeeded and connect as the runtime role.
+  migrate:
     image: ${COMPOSE_PROJECT_NAME}-app
     build: .
     pull_policy: never
-    restart: unless-stopped
+    restart: "no"
     depends_on:
       postgres:
         condition: service_healthy
+    command: migrate
+    environment:
+      MIGRATION_DATABASE_URL: postgres://dmchat_migrator:${MIGRATOR_DB_PASSWORD:?required}@postgres/dmchat
+      RUST_LOG: ${RUST_LOG:-info}
+
+  api:
+    image: ${COMPOSE_PROJECT_NAME}-app
+    pull_policy: never
+    restart: unless-stopped
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
     command: api
     environment:
       DATABASE_URL: &database postgres://dmchat_app:${APP_DB_PASSWORD:?required}@postgres/dmchat
@@ -41,8 +56,8 @@ services:
     pull_policy: never
     restart: unless-stopped
     depends_on:
-      postgres:
-        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
     command: worker
     environment:
       DATABASE_URL: *database

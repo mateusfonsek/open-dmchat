@@ -174,17 +174,6 @@ async fn rls_filters_unqualified_reads_and_writes(pool: PgPool) {
         tx.commit().await.unwrap();
     }
     let mut tx = account::begin(&app.pool, a).await.unwrap();
-    // Also exercise policies when a local sqlx test runner uses an administrator.
-    let bypass: bool = sqlx::query_scalar(
-        "SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname=current_user",
-    )
-    .fetch_one(&mut *tx)
-    .await
-    .unwrap();
-    if bypass {
-        let role = format!("test_{}", Uuid::new_v4().simple());
-        sqlx::raw_sql(&format!("CREATE ROLE {role}; GRANT SELECT,UPDATE ON account,channel_account,job TO {role}; SET LOCAL ROLE {role}")).execute(&mut *tx).await.unwrap();
-    }
     for query in [
         "SELECT id FROM account",
         "SELECT account_id FROM channel_account",

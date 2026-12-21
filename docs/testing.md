@@ -10,7 +10,11 @@ End-to-end backend tests live in `crates/test-support/tests/` and use
 
 - the **real API router**, called in-process with real HTTP requests;
 - a **fresh Postgres database per test**, created and migrated by
-  `#[sqlx::test]` from `DATABASE_URL` (dropped after a passing test);
+  `#[sqlx::test]` from `DATABASE_URL`, the migrator role (dropped after a
+  passing test). The API, the worker and `app.pool` then connect as the
+  runtime role `dmchat_app`, exactly as in production, so RLS and missing
+  grants show up in tests. `app.migrator` is the schema owner, only for tests
+  that inject faults by changing the schema;
 - the **real worker**, run synchronously by `drain_jobs()`;
 - a **fake clock** (`app.clock` / `app.advance(..)`) used by both the API and
   the worker, so retries, timers and retention are deterministic;
@@ -90,9 +94,16 @@ matching) are unit-tested inside those crates, without a database.
 
 ```sh
 docker compose up -d
-export DATABASE_URL=postgres://dmchat_app:dmchat@localhost:5432/dmchat
+export DATABASE_URL=postgres://dmchat_migrator:dmchat@localhost:5432/dmchat
 cargo test --workspace
 ```
+
+`DATABASE_URL` must be the migrator role of
+[`scripts/dev-role.sql`](../scripts/dev-role.sql); the harness connects as
+`dmchat_app` with that script's password. Tests outside `TestApp` that use the
+`#[sqlx::test]` pool directly switch with `dmchat_db::testing::runtime_pool`.
+`crates/test-support/tests/database_roles.rs` proves the runtime role owns
+nothing and cannot switch row-level security off.
 
 The `jobs` crate has its own queue tests in `crates/jobs/tests/` (claiming,
 `SKIP LOCKED`, leases and claim tokens, retries, periodic budget reset,
