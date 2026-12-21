@@ -8,8 +8,11 @@ import {
 	LogOut,
 	MessageCircleMore,
 	Send,
+	Settings2,
+	Workflow,
 } from "lucide-react";
 import { Automations } from "./Automations";
+import { Settings } from "./Settings";
 import type { Account } from "./generated/Account";
 import { initialLanguage, messages, type Language } from "./i18n";
 
@@ -59,6 +62,7 @@ export function App() {
 	const t = messages[language];
 	const [accounts, setAccounts] = useState<Account[] | null>();
 	const [selected, setSelected] = useState<string>();
+	const [view, setView] = useState<"automations" | "settings">("automations");
 	const [failed, setFailed] = useState(false);
 	const [authError, setAuthError] = useState(() =>
 		new URLSearchParams(location.search).has("signin"),
@@ -192,8 +196,25 @@ export function App() {
 					<section className="shell" key={active.id}>
 						<div className="row">
 							<Identity account={active} />
+							{view === "automations" ? (
+								<button type="button" onClick={() => setView("settings")}>
+									<Settings2 size={17} />
+									{t.settings}
+								</button>
+							) : (
+								<button type="button" onClick={() => setView("automations")}>
+									<Workflow size={17} />
+									{t.automations}
+								</button>
+							)}
 							{accounts.length > 1 && (
-								<button type="button" onClick={() => setSelected(undefined)}>
+								<button
+									type="button"
+									onClick={() => {
+										setSelected(undefined);
+										setView("automations");
+									}}
+								>
 									<ArrowLeftRight size={17} />
 									{t.change}
 								</button>
@@ -205,7 +226,11 @@ export function App() {
 								{enter}
 							</div>
 						)}
-						<Automations accountId={active.id} t={t} language={language} />
+						{view === "settings" ? (
+							<Settings accountId={active.id} t={t} />
+						) : (
+							<Automations accountId={active.id} t={t} language={language} />
+						)}
 					</section>
 				)}
 			</main>

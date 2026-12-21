@@ -70,6 +70,20 @@ export const messages = {
 		fix: "Some fields need attention.",
 		conflict:
 			"This automation was changed somewhere else. Reload to see the latest version.",
+		settings: "Settings",
+		settingsTitle: "Account settings",
+		pauseTitle: "When you reply yourself",
+		pauseHint:
+			"If you message a contact from the Instagram app, DMChat stops their automation and stays quiet with them for this long.",
+		pauseHours: "Pause automations for (hours)",
+		guardsTitle: "Safety limits",
+		guardsHint:
+			"Stop automations that run away: a flow that keeps going, or a contact who triggers too often.",
+		maxSteps: "Steps per run, at most",
+		maxRuns: "Runs per contact per hour, at most",
+		saveSettings: "Save settings",
+		settingsSaved: "Settings saved.",
+		outOfRange: "Enter a whole number from {min} to {max}.",
 		errors: {
 			required: "Required.",
 			invalid: "Not valid.",
@@ -152,6 +166,20 @@ export const messages = {
 		fix: "Alguns campos precisam de atenção.",
 		conflict:
 			"Esta automação foi alterada em outro lugar. Recarregue para ver a versão mais recente.",
+		settings: "Configurações",
+		settingsTitle: "Configurações da Conta",
+		pauseTitle: "Quando você mesmo responde",
+		pauseHint:
+			"Se você enviar uma mensagem a um contato pelo app do Instagram, o DMChat interrompe a automação dele e fica em silêncio com ele por este tempo.",
+		pauseHours: "Pausar automações por (horas)",
+		guardsTitle: "Limites de segurança",
+		guardsHint:
+			"Interrompem automações descontroladas: um fluxo que não para ou um contato que dispara vezes demais.",
+		maxSteps: "Passos por execução, no máximo",
+		maxRuns: "Execuções por contato por hora, no máximo",
+		saveSettings: "Salvar configurações",
+		settingsSaved: "Configurações salvas.",
+		outOfRange: "Informe um número inteiro de {min} a {max}.",
 		errors: {
 			required: "Obrigatório.",
 			invalid: "Inválido.",

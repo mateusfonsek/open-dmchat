@@ -68,6 +68,7 @@ Cheat sheet:
 | Data setup | `app.seed_instagram_account(ig_id)`, `app.disconnect_account(id)` |
 | Signed-in owner | `app.sign_in_account(business, ig_id)` → `(cookie, account_id)`; `app.send_json(method, uri, &cookie, &body)` |
 | Payloads | `fixtures::comment(..)`, `fixtures::delivery(..)`, `fixtures::Comment::new(id, text).on(media).by(author).reply_to(parent).delivery(ig)` (synthetic ids only) |
+| Echoes (our sends, human replies) | `fixtures::echo(ig, to, mid, text)`, `fixtures::echo_entry(..)` for batches |
 
 `TestApp::new` seeds the shipped templates like the api does at startup.
 `crates/test-support/tests/quick_automation.rs` shows the whole Quick
