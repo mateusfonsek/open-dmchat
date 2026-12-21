@@ -34,6 +34,8 @@ const draft = {
 		public_reply_variants: ["Sent!", "Check your DMs", "Done!"],
 		welcome_text: "Hi!",
 		welcome_button_title: "Send me the link",
+		follow_text: "Follow us, then tap below.",
+		follow_button_title: "I’m following",
 		link_text: "Here’s the link you asked for 👇",
 		link_buttons: [{ title: "Open link", url: "" }],
 	},
@@ -314,6 +316,56 @@ it("keeps edited welcome fields when toggled off and on", async () => {
 	expect(calls.find((c) => c.method === "PUT")?.body).toMatchObject({
 		toggles: { welcome_message: true },
 		answers: { welcome_text: "Welcome!", welcome_button_title: "Continue" },
+	});
+});
+
+it("locks ask to follow while the welcome message is off", async () => {
+	const calls = server();
+	render(<Automations accountId="acc" t={messages.en} language="en" />);
+	fireEvent.click(await screen.findByText("New Quick Automation"));
+	fireEvent.click(await screen.findByText("Any post"));
+	const welcome = screen.getByLabelText(messages.en.welcomeToggle);
+	const follow = screen.getByLabelText(
+		messages.en.askToFollowToggle,
+	) as HTMLInputElement;
+	expect(follow.disabled).toBe(true);
+	expect(follow.checked).toBe(false);
+	screen.getByText(messages.en.askToFollowLocked);
+	expect(screen.queryByLabelText(messages.en.followTitle)).toBeNull();
+
+	fireEvent.click(welcome);
+	expect(follow.disabled).toBe(false);
+	expect(screen.queryByText(messages.en.askToFollowLocked)).toBeNull();
+	fireEvent.click(follow);
+	expect(follow.checked).toBe(true);
+	fireEvent.change(screen.getByLabelText(messages.en.followTitle), {
+		target: { value: "x".repeat(21) },
+	});
+	screen.getByText("21/20");
+
+	// Turning the welcome message off turns the follow gate off and locks it.
+	fireEvent.click(welcome);
+	expect(follow.checked).toBe(false);
+	expect(follow.disabled).toBe(true);
+	screen.getByText(messages.en.askToFollowLocked);
+	expect(screen.queryByLabelText(messages.en.followTitle)).toBeNull();
+
+	fireEvent.click(welcome);
+	fireEvent.click(follow);
+	fireEvent.change(screen.getByLabelText(messages.en.followTitle), {
+		target: { value: "Done" },
+	});
+	fireEvent.change(screen.getByLabelText("Keywords"), {
+		target: { value: "link" },
+	});
+	fireEvent.change(screen.getByLabelText("Link (https://)"), {
+		target: { value: "https://example.com" },
+	});
+	fireEvent.click(screen.getByText("Save draft"));
+	await screen.findByText("Draft saved.");
+	expect(calls.find((c) => c.method === "PUT")?.body).toMatchObject({
+		toggles: { welcome_message: true, ask_to_follow: true },
+		answers: { follow_button_title: "Done" },
 	});
 });
 

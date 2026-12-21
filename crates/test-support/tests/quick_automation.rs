@@ -273,14 +273,25 @@ async fn welcome_rejects_tampering_wrong_contact_and_wrong_account(pool: PgPool)
     let mut tx = dmchat_db::account::begin(&app.pool, a.account)
         .await
         .unwrap();
-    let recorded: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM message_event WHERE account_id=$1 AND status='recorded'",
+    let recorded: Vec<(String, Option<String>, Option<Uuid>)> = sqlx::query_as(
+        "SELECT mid, hold_reason, run_id FROM message_event
+          WHERE account_id=$1 AND status='recorded' ORDER BY mid",
     )
     .bind(a.account)
-    .fetch_one(&mut *tx)
+    .fetch_all(&mut *tx)
     .await
     .unwrap();
-    assert_eq!(recorded, 2);
+    assert_eq!(
+        recorded,
+        [
+            ("bad".into(), Some("invalid_payload".into()), None),
+            (
+                "other-contact".into(),
+                Some("inactive_automation".into()),
+                None
+            ),
+        ]
+    );
 }
 
 #[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
@@ -317,6 +328,26 @@ async fn welcome_tap_resumes_an_active_run_and_obeys_the_hourly_guard(pool: PgPo
             .await
             .unwrap();
     assert_eq!(rows, vec![("completed".into(), 1, true)]);
+    let taps: Vec<(String, String, Option<String>, bool)> = sqlx::query_as(
+        "SELECT m.mid, m.status, m.hold_reason, m.run_id IS NOT DISTINCT FROM r.id
+           FROM message_event m, run r WHERE m.account_id = $1 ORDER BY m.mid DESC",
+    )
+    .bind(a.account)
+    .fetch_all(&mut *tx)
+    .await
+    .unwrap();
+    assert_eq!(
+        taps,
+        [
+            ("resume".into(), "continued_run".into(), None, true),
+            (
+                "blocked".into(),
+                "recorded".into(),
+                Some("max_runs_per_hour".into()),
+                false
+            ),
+        ]
+    );
 }
 
 #[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
@@ -345,14 +376,22 @@ async fn welcome_taps_are_recorded_during_pause_and_after_deactivation_or_deleti
     let mut tx = dmchat_db::account::begin(&app.pool, a.account)
         .await
         .unwrap();
-    let recorded: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM message_event WHERE account_id = $1 AND status = 'recorded'",
+    let recorded: Vec<(String, Option<String>)> = sqlx::query_as(
+        "SELECT mid, hold_reason FROM message_event
+          WHERE account_id = $1 AND kind = 'tap' AND status = 'recorded' ORDER BY mid",
     )
     .bind(a.account)
-    .fetch_one(&mut *tx)
+    .fetch_all(&mut *tx)
     .await
     .unwrap();
-    assert_eq!(recorded, 3);
+    assert_eq!(
+        recorded,
+        [
+            ("deleted".into(), Some("inactive_automation".into())),
+            ("inactive".into(), Some("inactive_automation".into())),
+            ("paused".into(), Some("paused".into())),
+        ]
+    );
 }
 
 #[sqlx::test(migrator = "dmchat_db::MIGRATOR")]

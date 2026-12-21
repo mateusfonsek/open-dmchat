@@ -126,6 +126,9 @@ enum Failure {
     Fail(&'static str),
 }
 
+/// The Business connection's token was refused (or already was).
+const ACCESS_LOST: &str = "Instagram access lost: sign in again";
+
 /// Asks Instagram, now, whether the contact follows the account.
 async fn follow_status(
     ctx: &WorkerContext,
@@ -143,11 +146,11 @@ async fn follow_status(
         return Ok(Err(Failure::Fail("channel account changed")));
     }
     if credentials.disconnected {
-        return Ok(Err(Failure::Fail(if credentials.broken {
-            "Instagram access lost: sign in again"
+        return Ok(Err(if credentials.broken {
+            Failure::Fail(ACCESS_LOST)
         } else {
-            "account disconnected"
-        })));
+            Failure::Fail("account disconnected")
+        }));
     }
     let Ok(token) = ctx
         .token_key
@@ -189,7 +192,7 @@ async fn follow_status(
             Rejection::Temporary => Err(Failure::Retry("Instagram temporarily unavailable")),
             Rejection::BrokenConnection => {
                 account::break_connection(conn, account_id, &credentials).await?;
-                Err(Failure::Fail("Instagram access lost: sign in again"))
+                Err(Failure::Fail(ACCESS_LOST))
             }
             Rejection::Permanent(reason) => Err(Failure::Fail(reason)),
         },

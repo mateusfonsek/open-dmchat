@@ -3,7 +3,9 @@ import type { Language } from "./i18n";
 /**
  * Readable text for every reason the backend stores: why a run was cancelled
  * (`run.cancel_reason`), why a comment was held back
- * (`comment_event.hold_reason`) and why a message was not sent
+ * (`comment_event.hold_reason`), why a tap was held back
+ * (`message_event.hold_reason`), why a run failed (`run.error`, e.g. a follow
+ * status lookup) and why a message was not sent
  * (`outbound_message.error_reason`). Keys are the stored values exactly.
  *
  * Adding a reason means adding one entry here; a reason missing from this
@@ -40,6 +42,24 @@ export const REASONS: Record<string, Record<Language, string>> = {
 	max_runs_per_hour: {
 		en: "Too many runs for this contact in the last hour",
 		"pt-BR": "Execuções demais para este contato na última hora",
+	},
+	// Tap hold reasons (also `paused` and `max_runs_per_hour`).
+	inactive_automation: {
+		en: "The button’s automation is no longer active",
+		"pt-BR": "A automação do botão não está mais ativa",
+	},
+	invalid_payload: {
+		en: "The button tapped is not valid",
+		"pt-BR": "O botão tocado não é válido",
+	},
+	// Follow status lookup failures (also the send failure reasons below).
+	"could not reach Instagram": {
+		en: "Instagram couldn’t be reached after several attempts",
+		"pt-BR": "Não foi possível acessar o Instagram após várias tentativas",
+	},
+	"Instagram access lost: sign in again": {
+		en: "Instagram refused DMChat’s access; sign in again",
+		"pt-BR": "O Instagram recusou o acesso do DMChat; entre novamente",
 	},
 	// Send failure reasons.
 	"private reply already used": {
