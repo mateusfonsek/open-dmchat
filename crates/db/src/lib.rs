@@ -25,10 +25,41 @@ pub static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
 /// the migrator role owns the schema (ADR-0008).
 pub const RUNTIME_ROLE: &str = "dmchat_app";
 
+/// The first way the connected role, or any role it is a member of (and so
+/// may inherit or `SET ROLE` to), could get around row-level security.
+const RUNTIME_ROLE_PROBLEMS: &str = "
+WITH reach AS (
+    SELECT oid, rolsuper, rolbypassrls FROM pg_roles
+    WHERE pg_has_role(current_user, oid, 'MEMBER')
+), ns AS (
+    SELECT oid FROM pg_namespace
+    WHERE nspname <> 'information_schema' AND nspname !~ '^pg_'
+)
+SELECT problem FROM (VALUES
+    (1, 'is or can become a SUPERUSER or BYPASSRLS role',
+     EXISTS (SELECT FROM reach WHERE rolsuper OR rolbypassrls)),
+    (2, 'owns or can become the owner of database objects',
+     EXISTS (SELECT FROM reach r WHERE
+         EXISTS (SELECT FROM pg_class WHERE relowner = r.oid AND relnamespace IN (SELECT oid FROM ns))
+      OR EXISTS (SELECT FROM pg_proc WHERE proowner = r.oid AND pronamespace IN (SELECT oid FROM ns))
+      OR EXISTS (SELECT FROM ns JOIN pg_namespace n USING (oid) WHERE n.nspowner = r.oid)
+      OR EXISTS (SELECT FROM pg_database WHERE datname = current_database() AND datdba = r.oid))),
+    (3, 'can create objects',
+     EXISTS (SELECT FROM reach r WHERE
+         has_database_privilege(r.oid, current_database(), 'CREATE')
+      OR EXISTS (SELECT FROM ns WHERE has_schema_privilege(r.oid, ns.oid, 'CREATE')))),
+    (4, 'can TRUNCATE or add triggers to tables, which row-level security does not cover',
+     EXISTS (SELECT FROM reach r JOIN pg_class c ON c.relkind IN ('r', 'p')
+             WHERE c.relnamespace IN (SELECT oid FROM ns)
+               AND has_table_privilege(r.oid, c.oid, 'TRUNCATE, TRIGGER')))
+) AS check_(n, problem, found)
+WHERE found ORDER BY n LIMIT 1";
+
 /// Opens the runtime connection pool of api and worker (`DATABASE_URL`).
 ///
-/// Refuses a role that could switch row-level security off (superuser,
-/// BYPASSRLS, owner of a table or allowed to create objects) and a database
+/// Refuses a role that could get around row-level security, directly or
+/// through a role it can assume (superuser, BYPASSRLS, owner of objects,
+/// allowed to create objects, TRUNCATE or TRIGGER on a table), and a database
 /// whose schema is behind this build.
 pub async fn connect(database_url: &str) -> sqlx::Result<PgPool> {
     connect_with(PgConnectOptions::from_str(database_url)?).await
@@ -40,24 +71,14 @@ pub async fn connect_with(options: PgConnectOptions) -> sqlx::Result<PgPool> {
         .max_connections(10)
         .connect_with(options)
         .await?;
-    let (bypass, owns, creates): (bool, bool, bool) = sqlx::query_as(
-        "SELECT r.rolsuper OR r.rolbypassrls,
-                EXISTS (SELECT FROM pg_class c
-                        JOIN pg_namespace n ON n.oid = c.relnamespace
-                        WHERE c.relowner = r.oid
-                          AND n.nspname <> 'information_schema'
-                          AND n.nspname !~ '^pg_'),
-                has_schema_privilege('public', 'CREATE')
-         FROM pg_roles r WHERE r.rolname = current_user",
-    )
-    .fetch_one(&pool)
-    .await?;
-    if bypass || owns || creates {
-        return Err(sqlx::Error::Protocol(
-            "DATABASE_URL must use the runtime role: no SUPERUSER or BYPASSRLS, \
-             no table ownership and no CREATE on the schema (see docs/self-hosting.md)"
-                .into(),
-        ));
+    if let Some(problem) = sqlx::query_scalar::<_, String>(RUNTIME_ROLE_PROBLEMS)
+        .fetch_optional(&pool)
+        .await?
+    {
+        return Err(sqlx::Error::Protocol(format!(
+            "DATABASE_URL must use the runtime role, but this role {problem} \
+             (see docs/self-hosting.md)"
+        )));
     }
     check_migrated(&pool).await?;
     Ok(pool)

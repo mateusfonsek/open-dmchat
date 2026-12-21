@@ -34,10 +34,13 @@ without superuser, BYPASSRLS or CREATEDB:
   runs the image's `migrate` command with it, applies pending migrations and
   exits.
 - `dmchat_app` is the runtime role of the API and worker. Migrations grant it
-  only reading and writing rows, including on tables added by later
-  migrations. It owns nothing, so it cannot alter tables, switch row-level
-  security off or create objects. Both binaries refuse to start with a role
-  that could, or when a migration is not applied yet.
+  reading and writing rows, including on tables added by later migrations,
+  and deleting only where the application deletes. It owns nothing, so it
+  cannot alter tables, switch row-level security off or create objects. Both
+  binaries refuse to start with a role that could, directly or through a role
+  it is a member of, or that holds `TRUNCATE` or `TRIGGER` on a table (row-level
+  security does not cover them). They also refuse while a migration is not
+  applied yet.
 
 The API and worker start only after `migrate` succeeds. The database and Caddy
 certificates persist across restarts. Back up Postgres before updating, then

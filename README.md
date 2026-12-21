@@ -50,14 +50,35 @@ Migrations run as `dmchat_migrator`, which owns the schema
 (`MIGRATION_DATABASE_URL`). API and worker connect as `dmchat_app`
 (`DATABASE_URL`), which can only read and write rows, and refuse to start
 before `migrate` has applied every migration. Compose creates both roles on a
-fresh volume. For an older volume, run the following once:
+fresh volume. An older volume has the tables owned by `dmchat_app` (created
+after sign-in) or by `dmchat` (created before it, without `dmchat_app`). For
+either, run the following once, then set `DATABASE_URL` and
+`MIGRATION_DATABASE_URL` in `.env` as in `.env.example` and run
+`cargo run --bin migrate`:
 
 ```sh
 docker compose exec -T postgres psql -U dmchat -d dmchat -v ON_ERROR_STOP=1 <<'SQL'
-CREATE ROLE dmchat_migrator LOGIN CREATEDB PASSWORD 'dmchat';
-REASSIGN OWNED BY dmchat_app TO dmchat_migrator;
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'dmchat_migrator') THEN
+    CREATE ROLE dmchat_migrator LOGIN CREATEDB CREATEROLE PASSWORD 'dmchat';
+  END IF;
+  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'dmchat_app') THEN
+    CREATE ROLE dmchat_app LOGIN PASSWORD 'dmchat';
+  END IF;
+END $$;
 ALTER ROLE dmchat_app NOCREATEDB;
+ALTER DATABASE dmchat OWNER TO dmchat_migrator;
 REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+-- Tables (with their indexes and sequences) and functions of the application.
+DO $$ DECLARE object text; BEGIN
+  FOR object IN SELECT 'TABLE ' || oid::regclass FROM pg_class
+                WHERE relnamespace = 'public'::regnamespace AND relkind IN ('r', 'p')
+                UNION ALL
+                SELECT 'FUNCTION ' || oid::regprocedure FROM pg_proc
+                WHERE pronamespace = 'public'::regnamespace LOOP
+    EXECUTE format('ALTER %s OWNER TO dmchat_migrator', object);
+  END LOOP;
+END $$;
 SQL
 ```
 
