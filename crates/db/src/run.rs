@@ -516,3 +516,66 @@ pub async fn release_send(conn: &mut PgConnection, account_id: Uuid, id: Uuid) -
     .await?;
     Ok(())
 }
+
+/// The original run and its version, even after a later publish.
+#[derive(FromRow)]
+pub struct TapSource {
+    pub automation_id: Uuid,
+    pub flow: Value,
+    pub status: String,
+    pub current_node_id: Option<Uuid>,
+    pub steps: i64,
+}
+
+/// Lock the automation against deactivation or deletion until the tap commits.
+pub async fn tap_source(
+    conn: &mut PgConnection,
+    account_id: Uuid,
+    contact_id: Uuid,
+    run_id: Uuid,
+    version: Uuid,
+) -> sqlx::Result<Option<TapSource>> {
+    sqlx::query_as(
+        "SELECT r.automation_id, v.flow, r.status, r.current_node_id,
+                (SELECT count(*) FROM step_execution s
+                  WHERE s.account_id = r.account_id AND s.run_id = r.id) AS steps
+           FROM automation a
+           JOIN run r ON r.account_id = a.account_id AND r.automation_id = a.id
+           JOIN flow_version v ON v.account_id = r.account_id AND v.id = r.flow_version_id
+                              AND v.automation_id = a.id
+          WHERE a.account_id = $1 AND r.contact_id = $2 AND r.id = $3 AND v.id = $4
+            AND a.status = 'active'
+          FOR SHARE OF a FOR UPDATE OF r",
+    )
+    .bind(account_id)
+    .bind(contact_id)
+    .bind(run_id)
+    .bind(version)
+    .fetch_optional(conn)
+    .await
+}
+
+pub async fn advance(
+    conn: &mut PgConnection,
+    account_id: Uuid,
+    run_id: Uuid,
+    status: &str,
+    node: Option<Uuid>,
+    ended: bool,
+    now: DateTime<Utc>,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE run SET status = $3, current_node_id = $4, wait_seq = wait_seq + 1,
+                        updated_at = $5, ended_at = CASE WHEN $6 THEN $5 END
+          WHERE account_id = $1 AND id = $2",
+    )
+    .bind(account_id)
+    .bind(run_id)
+    .bind(status)
+    .bind(node)
+    .bind(now)
+    .bind(ended)
+    .execute(conn)
+    .await?;
+    Ok(())
+}

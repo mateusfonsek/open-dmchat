@@ -125,3 +125,27 @@ it("explains every error in English and Brazilian Portuguese", () => {
 		Object.keys(messages.en.errors).sort(),
 	);
 });
+
+it("checks welcome fields only when enabled and counts Unicode characters", () => {
+	const answers = {
+		...valid,
+		welcome_text: "📩".repeat(640),
+		welcome_button_title: "📩".repeat(20),
+	};
+	const toggles = { welcome_message: true };
+	expect(validate(answers, toggles)).toEqual([]);
+	const long = {
+		...answers,
+		welcome_text: `${answers.welcome_text}!`,
+		welcome_button_title: `${answers.welcome_button_title}!`,
+	};
+	expect(validate(long)).toEqual([]);
+	expect(validate(long, toggles)).toMatchObject([
+		{ field: "welcome_text", limit: 640 },
+		{ field: "welcome_button_title", limit: 20 },
+	]);
+	expect(validate(valid, toggles).map((e) => e.code)).toEqual([
+		"required",
+		"required",
+	]);
+});

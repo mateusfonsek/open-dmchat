@@ -20,6 +20,8 @@ export type LinkAnswers = {
 	exclude_keywords?: string[];
 	include_replies?: boolean;
 	public_reply_variants?: string[];
+	welcome_text?: string;
+	welcome_button_title?: string;
 	link_text: string;
 	link_buttons: LinkButton[];
 	[other: string]: unknown;
@@ -121,6 +123,17 @@ export function validate(
 					}),
 				);
 		});
+	}
+	if (toggles.welcome_message) {
+		for (const [field, limit] of [
+			["welcome_text", LIMITS.buttonTextChars],
+			["welcome_button_title", LIMITS.buttonTitleChars],
+		] as const) {
+			const value = answers[field] ?? "";
+			if (!value.trim()) errors.push(error(field, "required"));
+			else if (chars(value) > limit)
+				errors.push(error(field, "too_long", { limit, unit: "chars" }));
+		}
 	}
 	const text = textLimit(answers);
 	if (answers.link_text.trim() === "")

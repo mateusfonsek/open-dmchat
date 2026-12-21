@@ -95,7 +95,20 @@
         "type": "public_reply",
         "enabledWhen": "public_reply",
         "variants": { "answer": "public_reply_variants" },
-        "next": "4f6b8a0e-2d1c-4c8e-9a51-6c3e2b7d9f10"
+        "next": "913b89d6-8424-4704-958c-8a93228c590c"
+      },
+      "913b89d6-8424-4704-958c-8a93228c590c": {
+        "type": "send_message",
+        "enabledWhen": "welcome_message",
+        "skipTo": "4f6b8a0e-2d1c-4c8e-9a51-6c3e2b7d9f10",
+        "text": { "answer": "welcome_text" },
+        "buttons": [{
+          "id": "abec1000-2153-42cb-a393-ef50d883915a",
+          "type": "postback",
+          "title": { "answer": "welcome_button_title" },
+          "next": "4f6b8a0e-2d1c-4c8e-9a51-6c3e2b7d9f10"
+        }],
+        "next": null
       },
       "4f6b8a0e-2d1c-4c8e-9a51-6c3e2b7d9f10": {
         "type": "send_message",

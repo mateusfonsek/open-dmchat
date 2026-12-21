@@ -1,6 +1,5 @@
-//! Routes one recorded messaging event. Release 0 handles echoes: a message
-//! the Instagram account sent. An echo of one of DMChat's sends does nothing;
-//! any other echo is a human reply, which cancels the contact's active run
+//! Route a tap in the version that issued its button. Ignore echoes of
+//! DMChat's own sends. Any other echo is a human reply that cancels the active run
 //! and pauses the contact (ADR-0012).
 //!
 //! Runs under the contact's lock (ADR-0004), so a contact's comments and
@@ -15,7 +14,7 @@ use dmchat_db::{
 };
 use uuid::Uuid;
 
-use super::routing;
+use super::{execution, routing};
 use crate::{Outcome, WorkerContext};
 
 /// How long to wait before retrying when the contact's lock is taken.
@@ -48,10 +47,15 @@ pub async fn handle(
     let Some(message) = inbound::find_message_for_update(conn, account_id, id).await? else {
         return Ok(Outcome::Done);
     };
-    if message.status != "pending" || message.kind != "echo" {
+    if message.status != "pending" {
         return Ok(Outcome::Done);
     }
     let now = ctx.clock.now();
+    if let Some(payload) = &message.tap_payload {
+        handle_tap(ctx, conn, account_id, &message, payload).await?;
+        inbound::mark_message(conn, account_id, id, "recorded").await?;
+        return Ok(Outcome::Done);
+    }
     let matched = run::classify_echo(
         conn,
         account_id,
@@ -84,4 +88,115 @@ pub async fn handle(
         }
     }
     Ok(Outcome::Done)
+}
+
+async fn handle_tap(
+    ctx: &WorkerContext,
+    conn: &mut sqlx::PgConnection,
+    account_id: Uuid,
+    message: &inbound::MessageEvent,
+    payload: &str,
+) -> Result<()> {
+    use dmchat_flow_engine::{ContactSnapshot, Flow, FlowOrigin, Input, RunState, RunStatus, step};
+    let Some(tap) = ctx.token_key.verify_tap(payload) else {
+        tracing::warn!(%account_id, event_id = %message.id, "ignoring invalid tap signature");
+        return Ok(());
+    };
+    let now = ctx.clock.now();
+    let contact_id = message.contact_id;
+    let channel_account_id = message.channel_account_id;
+    let flow_version_id = tap.flow_version_id;
+    let Some(source) =
+        run::tap_source(conn, account_id, contact_id, tap.run_id, flow_version_id).await?
+    else {
+        tracing::info!(%account_id, event_id = %message.id, "ignoring tap without an active automation and matching run version");
+        return Ok(());
+    };
+    let state = routing::contact_state(conn, account_id, contact_id, now).await?;
+    let decision = route::route(&Event::Tap { run_id: tap.run_id }, &state, &[]);
+    let Decision::ContinueTap { resume } = decision else {
+        tracing::info!(%account_id, %contact_id, ?decision, "tap held back");
+        return Ok(());
+    };
+    let run_state = if resume {
+        RunState {
+            status: RunStatus::parse(&source.status).context("unknown run status")?,
+            current_node: source.current_node_id,
+        }
+    } else {
+        RunState::new()
+    };
+    let snapshot = ContactSnapshot {
+        username: contact::identity(conn, account_id, contact_id, channel_account_id)
+            .await?
+            .context("tap has no identity")?
+            .1,
+    };
+    let flow: Flow = serde_json::from_value(source.flow)?;
+    if let Err(errors) = flow.validate(FlowOrigin::Comment) {
+        tracing::warn!(%account_id, %flow_version_id, ?errors, "invalid tap flow");
+        return Ok(());
+    }
+    let input = Input::Tap {
+        node: tap.node_id,
+        button: tap.button_id,
+    };
+    let step = match step(&flow, &run_state, &snapshot, input) {
+        Ok(step) => step,
+        Err(error) => {
+            tracing::warn!(%account_id, %flow_version_id, %error, "cannot continue tap");
+            return Ok(());
+        }
+    };
+    let status = step.state.status.as_str();
+    let ended = !step.state.status.is_active();
+    let current_node_id = step.state.current_node;
+    let (run_id, done) = if resume {
+        run::advance(
+            conn,
+            account_id,
+            tap.run_id,
+            status,
+            current_node_id,
+            ended,
+            now,
+        )
+        .await?;
+        (tap.run_id, u32::try_from(source.steps).unwrap_or(u32::MAX))
+    } else {
+        execution::supersede(conn, account_id, contact_id, now).await?;
+        let id = run::insert(
+            conn,
+            account_id,
+            run::NewRun {
+                automation_id: source.automation_id,
+                flow_version_id,
+                contact_id,
+                status,
+                current_node_id,
+                origin_comment_id: None,
+                error: None,
+            },
+            ended,
+            now,
+        )
+        .await?;
+        (id, 0)
+    };
+    execution::apply(
+        ctx,
+        conn,
+        execution::Execution {
+            account_id,
+            contact_id,
+            channel_account_id,
+            flow_version_id,
+            run_id,
+            comment: None,
+            done,
+        },
+        &state.policy,
+        step,
+    )
+    .await
 }

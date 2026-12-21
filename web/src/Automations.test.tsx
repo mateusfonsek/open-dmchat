@@ -32,6 +32,8 @@ const draft = {
 		exclude_keywords: [],
 		include_replies: false,
 		public_reply_variants: ["Sent!", "Check your DMs", "Done!"],
+		welcome_text: "Hi!",
+		welcome_button_title: "Send me the link",
 		link_text: "Here’s the link you asked for 👇",
 		link_buttons: [{ title: "Open link", url: "" }],
 	},
@@ -283,4 +285,34 @@ it("reports a save made elsewhere instead of activating it", async () => {
 		"This automation was changed somewhere else. Reload to see the latest version.",
 	);
 	screen.getByText("Draft");
+});
+
+it("keeps edited welcome fields when toggled off and on", async () => {
+	const calls = server();
+	render(<Automations accountId="acc" t={messages.en} language="en" />);
+	fireEvent.click(await screen.findByText("New Quick Automation"));
+	fireEvent.click(await screen.findByText("Any post"));
+	const toggle = screen.getByLabelText(messages.en.welcomeToggle);
+	fireEvent.click(toggle);
+	fireEvent.change(screen.getByDisplayValue("Hi!"), {
+		target: { value: "Welcome!" },
+	});
+	fireEvent.change(screen.getByDisplayValue("Send me the link"), {
+		target: { value: "Continue" },
+	});
+	fireEvent.click(toggle);
+	expect(screen.queryByLabelText(messages.en.welcomeTitle)).toBeNull();
+	fireEvent.click(toggle);
+	fireEvent.change(screen.getByLabelText("Keywords"), {
+		target: { value: "link" },
+	});
+	fireEvent.change(screen.getByLabelText("Link (https://)"), {
+		target: { value: "https://example.com" },
+	});
+	fireEvent.click(screen.getByText("Save draft"));
+	await screen.findByText("Draft saved.");
+	expect(calls.find((c) => c.method === "PUT")?.body).toMatchObject({
+		toggles: { welcome_message: true },
+		answers: { welcome_text: "Welcome!", welcome_button_title: "Continue" },
+	});
 });

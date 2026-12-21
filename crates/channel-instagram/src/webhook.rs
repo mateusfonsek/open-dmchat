@@ -4,7 +4,7 @@
 //! "time":..., "changes":[...]} | {"id":..., "messaging":[...]}]}`. Meta may
 //! batch entries for several Instagram accounts in one delivery.
 
-use dmchat_channel_sdk::{ChannelEvent, CommentCreated, MessageEchoed, WebhookEntry};
+use dmchat_channel_sdk::{ButtonTapped, ChannelEvent, CommentCreated, MessageEchoed, WebhookEntry};
 use serde_json::Value;
 
 /// The `object` value of Instagram deliveries.
@@ -74,7 +74,7 @@ pub enum EventParseError {
 ///
 /// Echoes arrive as `messaging[] {sender: {id: <IG_ID>}, recipient: {id:
 /// <IGSID>}, message: {mid, is_echo: true, text?, attachments?}}`. Other
-/// messaging items (messages, taps, reads) are not handled yet.
+/// messages are handled only if they carry a postback or quick reply.
 pub fn events(entry: &WebhookEntry) -> Vec<Result<ChannelEvent, EventParseError>> {
     let changes = entry.body.get("changes").and_then(Value::as_array);
     let comments = changes
@@ -84,18 +84,40 @@ pub fn events(entry: &WebhookEntry) -> Vec<Result<ChannelEvent, EventParseError>
         .filter(|(_, change)| change.get("field").and_then(Value::as_str) == Some("comments"))
         .map(|(index, change)| comment(index, change.get("value").unwrap_or(&Value::Null)));
     let messaging = entry.body.get("messaging").and_then(Value::as_array);
-    let echoes = messaging
+    let messages = messaging
         .into_iter()
         .flatten()
         .enumerate()
-        .filter(|(_, item)| {
-            item.get("message")
-                .and_then(|m| m.get("is_echo"))
-                .and_then(Value::as_bool)
-                == Some(true)
-        })
-        .map(|(index, item)| echo(index, item));
-    comments.chain(echoes).collect()
+        .filter_map(|(index, item)| {
+            let message = &item["message"];
+            if message["is_echo"] == true {
+                return Some(echo(index, item));
+            }
+            let (source, body) = if let Some(postback) = item.get("postback") {
+                (postback, postback)
+            } else {
+                (message, message.get("quick_reply")?)
+            };
+            Some(tap(index, item, source, body))
+        });
+    comments.chain(messages).collect()
+}
+
+fn tap(
+    index: usize,
+    item: &Value,
+    source: &Value,
+    body: &Value,
+) -> Result<ChannelEvent, EventParseError> {
+    let missing = |what| EventParseError::MalformedMessaging(index, what);
+    Ok(ChannelEvent::ButtonTapped(ButtonTapped {
+        from_id: id_of(item["sender"].get("id")).ok_or(missing("sender.id"))?,
+        mid: id_of(source.get("mid")).ok_or(missing("mid"))?,
+        payload: body["payload"]
+            .as_str()
+            .ok_or(missing("payload"))?
+            .to_owned(),
+    }))
 }
 
 fn echo(index: usize, item: &Value) -> Result<ChannelEvent, EventParseError> {

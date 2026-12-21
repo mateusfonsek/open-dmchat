@@ -18,8 +18,6 @@
 //! Extension points, each a new variant plus its arm in [`Node::edges_mut`],
 //! [`crate::engine`] and the validator:
 //!
-//! - postback buttons: a [`ButtonAction::Postback`] variant with its own
-//!   `next` edge (a tap continues from there, ADR-0002);
 //! - questions: an optional `question` on [`SendMessage`] with `on_reply`,
 //!   `on_timeout` and `on_skip` edges (a question is part of a message step);
 //! - conditions: a `condition` node (e.g. follow status) with one edge per
@@ -69,9 +67,9 @@ pub struct SendMessage {
 /// A button of a message step. Its id is stable across renders and versions,
 /// so it can be referenced by tap payloads and Activity.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Button {
+pub struct Button<T = String> {
     pub id: Uuid,
-    pub title: String,
+    pub title: T,
     #[serde(flatten)]
     pub action: ButtonAction,
 }
@@ -80,7 +78,12 @@ pub struct Button {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ButtonAction {
     /// Opens a web page; the flow is not told.
-    Url { url: String },
+    Url {
+        url: String,
+    },
+    Postback {
+        next: Option<NodeId>,
+    },
 }
 
 impl Node {
@@ -97,27 +100,49 @@ impl Node {
     pub fn edges_mut(&mut self) -> Vec<&mut Option<NodeId>> {
         match self {
             Node::LikeComment { next } | Node::PublicReply { next, .. } => vec![next],
-            Node::SendMessage(m) => vec![&mut m.next],
+            Node::SendMessage(m) => {
+                let mut edges = vec![&mut m.next];
+                for button in m.buttons.iter_mut() {
+                    if let ButtonAction::Postback { next } = &mut button.action {
+                        edges.push(next);
+                    }
+                }
+                edges
+            }
         }
     }
 
     pub fn edges(&self) -> Vec<Option<NodeId>> {
         match self {
             Node::LikeComment { next } | Node::PublicReply { next, .. } => vec![*next],
-            Node::SendMessage(m) => vec![m.next],
+            Node::SendMessage(m) => {
+                let mut edges = vec![m.next];
+                for button in m.buttons.iter() {
+                    if let ButtonAction::Postback { next } = &button.action {
+                        edges.push(*next);
+                    }
+                }
+                edges
+            }
         }
     }
 }
 
 impl SendMessage {
     /// The channel-neutral message this step sends.
-    pub fn message(&self) -> content::Message {
+    pub fn message(&self, payload: impl Fn(Uuid) -> String) -> content::Message {
         content::Message {
             text: self.text.clone(),
             buttons: self
                 .buttons
                 .iter()
                 .map(|b| match &b.action {
+                    ButtonAction::Postback { .. } => content::Button {
+                        title: b.title.clone(),
+                        action: content::ButtonAction::Postback {
+                            payload: payload(b.id),
+                        },
+                    },
                     ButtonAction::Url { url } => content::Button::url(&b.title, url),
                 })
                 .collect(),
@@ -183,10 +208,10 @@ impl Flow {
         }
         // A back edge from a message would run a prefix action again.
         for node in self.nodes.values() {
-            if let Node::SendMessage(message) = node
-                && let Some(next) = message.next
-            {
-                prefix.remove(&next);
+            if matches!(node, Node::SendMessage(_)) {
+                for next in node.edges().into_iter().flatten() {
+                    prefix.remove(&next);
+                }
             }
         }
 
@@ -222,7 +247,7 @@ impl Flow {
                             });
                         }
                     }
-                    if let Err(found) = content::validate_instagram(&m.message()) {
+                    if let Err(found) = content::validate_instagram(&m.message(|_| String::new())) {
                         errors.extend(
                             found
                                 .into_iter()
