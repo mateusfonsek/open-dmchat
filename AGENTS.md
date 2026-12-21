@@ -44,6 +44,10 @@ default, Brazilian Portuguese). Templates in `templates/<id>/v<N>.json`.
 - Test external behaviour, not internals. CI never calls Meta.
 - Every endpoint that touches tenant data needs an isolation test (Account A
   cannot read or affect Account B).
+- The runtime database role owns nothing and has reviewed privileges per table.
+  A migration that adds a table must add it to the runtime privileges test and
+  grant `DELETE` explicitly only if the runtime really deletes from it. Tests
+  connect with the migrator URL; never run DDL through the runtime pool.
 
 ## Workflow
 
