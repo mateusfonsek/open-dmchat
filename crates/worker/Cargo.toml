@@ -23,6 +23,7 @@ dmchat-db.workspace = true
 dmchat-jobs.workspace = true
 dotenvy.workspace = true
 hex.workspace = true
+rand.workspace = true
 serde_json.workspace = true
 sqlx.workspace = true
 tokio.workspace = true

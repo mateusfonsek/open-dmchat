@@ -1,5 +1,5 @@
 //! Comment → private reply with the link: the comment-to-dm-link Quick
-//! Automation with only the link message, from the form to Meta.
+//! Automation from the form to Meta.
 
 use chrono::Duration;
 use dmchat_channel_instagram::graph::{GraphMethod, GraphRequest};
@@ -118,10 +118,141 @@ fn sends(app: &TestApp, ig: &str) -> Vec<GraphRequest> {
 }
 
 #[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
+async fn like_and_public_reply_precede_private_reply_and_never_loop(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let owner = owner(&app, "portfolio", IG).await;
+    let draft = create(&app, &owner).await;
+    let id = draft["id"].as_str().unwrap();
+    let saved = app
+        .send_json(
+            "PUT",
+            &owner.uri(&format!("/automations/{id}")),
+            &owner.cookie,
+            &json!({
+                "toggles": {"like_comment": true, "public_reply": true},
+                "answers": link_answers(json!({
+                    "include_replies": true, "exclude_keywords": ["no"],
+                    "public_reply_variants": ["Check your DMs", "Sent", "Link sent!"]
+                }))
+            }),
+        )
+        .await;
+    assert_eq!(saved.status, 200, "{}", saved.text());
+    assert_eq!(
+        activate(&app, &owner, id, saved.json()["revision"].as_i64().unwrap())
+            .await
+            .status,
+        200
+    );
+    let before = app.graph.calls().len();
+    comment(&app, IG, Comment::new("c1", "NO link")).await;
+    assert_eq!(app.graph.calls().len(), before);
+    app.graph
+        .respond(GraphMethod::Post, "/c2/replies", json!({"id": "c3"}));
+    for _ in 0..2 {
+        comment(&app, IG, Comment::new("c2", "link").reply_to("parent")).await;
+    }
+    let calls = app.graph.calls();
+    let actions = &calls[before..];
+    assert_eq!(actions.len(), 3);
+    assert!(actions.iter().all(|r| r.method == GraphMethod::Post));
+    assert_eq!(actions[0].path, format!("/{IG}/likes"));
+    assert_eq!(actions[0].body, Some(json!({"comment_id": "c2"})));
+    assert_eq!(actions[1].path, "/c2/replies");
+    assert_eq!(actions[1].body, Some(json!({"message": "Link sent!"})));
+    assert_eq!(actions[2].path, format!("/{IG}/messages"));
+    assert_eq!(
+        actions[2].body.as_ref().unwrap()["recipient"],
+        json!({"comment_id": "c2"})
+    );
+
+    comment(
+        &app,
+        IG,
+        Comment::new("c3", "Link sent!").by(IG).reply_to("c2"),
+    )
+    .await;
+    assert_eq!(app.graph.calls().len(), calls.len());
+    let mut tx = dmchat_db::account::begin(&app.pool, owner.account)
+        .await
+        .unwrap();
+    let runs: i64 = sqlx::query_scalar("SELECT count(*) FROM run")
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(runs, 1);
+    let kinds: Vec<String> = sqlx::query_scalar("SELECT kind FROM outbound_message WHERE status = 'sent' AND comment_id = 'c2' ORDER BY kind").fetch_all(&mut *tx).await.unwrap();
+    assert_eq!(kinds, ["like", "private_reply", "public_reply"]);
+}
+
+#[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
+async fn private_reply_waits_for_a_retried_public_reply_without_a_like(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let owner = owner(&app, "portfolio", IG).await;
+    let draft = create(&app, &owner).await;
+    let id = draft["id"].as_str().unwrap();
+    let saved = app.send_json("PUT", &owner.uri(&format!("/automations/{id}")), &owner.cookie,
+        &json!({"toggles": {"public_reply": true}, "answers": link_answers(json!({"public_reply_variants": ["One","Two"]}))})).await;
+    assert_eq!(
+        activate(&app, &owner, id, saved.json()["revision"].as_i64().unwrap())
+            .await
+            .status,
+        200
+    );
+    let before = app.graph.calls().len();
+    app.graph
+        .fail(GraphMethod::Post, "/c1/replies", graph_error(4, None));
+    comment(&app, IG, Comment::new("c1", "link")).await;
+    assert_eq!(app.graph.calls().len(), before + 1);
+    assert!(sends(&app, IG).is_empty());
+    app.advance(Duration::minutes(1));
+    app.drain_jobs().await;
+    let calls = app.graph.calls();
+    let actions = &calls[before..];
+    assert_eq!(actions.len(), 3);
+    assert_eq!(actions[0].path, "/c1/replies");
+    assert_eq!(actions[0], actions[1]);
+    assert_eq!(actions[2].path, format!("/{IG}/messages"));
+}
+
+#[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
+async fn public_reply_requires_one_to_three_nonblank_variants_only_when_enabled(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let owner = owner(&app, "portfolio", IG).await;
+    let draft = create(&app, &owner).await;
+    let id = draft["id"].as_str().unwrap();
+    for (variants, status) in [
+        (json!([]), 422),
+        (json!(["a", " "]), 422),
+        (json!(["a", "b", "c", "d"]), 422),
+        (json!(["ok"]), 200),
+    ] {
+        let saved = app.send_json("PUT", &owner.uri(&format!("/automations/{id}")), &owner.cookie,
+            &json!({"toggles": {"public_reply": true}, "answers": link_answers(json!({"public_reply_variants": variants}))})).await;
+        assert_eq!(saved.status, status, "{}", saved.text());
+        if status == 422 {
+            assert_eq!(saved.json()["errors"][0]["field"], "public_reply_variants");
+        }
+    }
+    assert_eq!(
+        save(
+            &app,
+            &owner,
+            id,
+            &link_answers(json!({"public_reply_variants": []}))
+        )
+        .await
+        .status,
+        200
+    );
+}
+
+#[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
 async fn a_matching_root_comment_gets_one_private_reply_with_the_link(pool: PgPool) {
     let app = TestApp::new(pool).await;
     let owner = owner(&app, "portfolio", IG).await;
     live_automation(&app, &owner, json!({})).await;
+    let before = app.graph.calls().len();
     app.graph.respond(
         GraphMethod::Post,
         &format!("/{IG}/messages"),
@@ -135,6 +266,7 @@ async fn a_matching_root_comment_gets_one_private_reply_with_the_link(pool: PgPo
     )
     .await;
 
+    assert_eq!(app.graph.calls().len(), before + 1);
     let sent = sends(&app, IG);
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0].access_token, "synthetic-grant");

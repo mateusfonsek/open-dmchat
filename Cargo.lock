@@ -511,6 +511,7 @@ dependencies = [
  "dmchat-jobs",
  "dotenvy",
  "hex",
+ "rand 0.10.5",
  "serde_json",
  "sqlx",
  "tokio",
