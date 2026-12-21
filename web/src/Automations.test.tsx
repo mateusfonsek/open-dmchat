@@ -333,6 +333,18 @@ it("opens each automation's Activity from the list and from the editor", async (
 	expect(calls).toContain("/api/accounts/acc/automations/a1/runs");
 	fireEvent.click(screen.getByText("Automations"));
 	fireEvent.click(await screen.findByText("Comment → DM link"));
-	fireEvent.click(await screen.findByText("Activity"));
+
+	// Unsaved edits survive a visit to the Activity.
+	fireEvent.change(await screen.findByLabelText("Message"), {
+		target: { value: "Unsaved text" },
+	});
+	fireEvent.click(screen.getByRole("button", { name: "Activity" }));
 	await screen.findByText("No runs yet. Matching comments will show up here.");
+	fireEvent.click(screen.getByRole("button", { name: "Comment → DM link" }));
+	expect((screen.getByLabelText("Message") as HTMLTextAreaElement).value).toBe(
+		"Unsaved text",
+	);
+	expect(
+		screen.queryByText("No runs yet. Matching comments will show up here."),
+	).toBeNull();
 });

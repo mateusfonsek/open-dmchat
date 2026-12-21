@@ -96,34 +96,39 @@ export function Automations({ accountId, t, language }: Props) {
 		const caption = posts?.find((p) => p.id === mediaId)?.caption;
 		return caption || t.post.replace("{id}", mediaId);
 	}
-	if (activity)
-		return (
-			<Activity
-				accountId={accountId}
-				automationId={activity.id}
-				key={activity.id}
-				onBack={() => setActivity(undefined)}
-				t={t}
-				language={language}
-			/>
-		);
+	const activityView = activity && (
+		<Activity
+			accountId={accountId}
+			automationId={activity.id}
+			key={activity.id}
+			backLabel={open ? t.templateName : t.back}
+			onBack={() => setActivity(undefined)}
+			t={t}
+			language={language}
+		/>
+	);
 	if (open)
+		// The editor stays mounted while its Activity is open, so unsaved
+		// edits are still there on the way back.
 		return (
-			<Editor
-				accountId={accountId}
-				automation={open}
-				key={open.id}
-				onBack={() => setOpen(undefined)}
-				onActivity={() => {
-					setActivity(open);
-					setOpen(undefined);
-				}}
-				onSaved={update}
-				onDeleted={deleted}
-				t={t}
-				language={language}
-			/>
+			<>
+				<div hidden={!!activity}>
+					<Editor
+						accountId={accountId}
+						automation={open}
+						key={open.id}
+						onBack={() => setOpen(undefined)}
+						onActivity={() => setActivity(open)}
+						onSaved={update}
+						onDeleted={deleted}
+						t={t}
+						language={language}
+					/>
+				</div>
+				{activityView}
+			</>
 		);
+	if (activityView) return activityView;
 	return (
 		<>
 			<div className="heading">
