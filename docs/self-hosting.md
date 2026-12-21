@@ -7,7 +7,7 @@ Use Docker with Compose v2.20 or newer. Point a DNS name such as
 Caddy obtains and renews the HTTPS certificate. Only Caddy publishes ports.
 
 1. From the repository root, run `umask 077` and
-   `cp .env.self-host.example .env` on first install.
+   `cp -n .env.self-host.example .env.self-host` on first install.
 2. Set `PUBLIC_URL` to the HTTPS origin. Complete steps 1–2 of the
    [Meta app guide](meta-app-setup.md) for the three Meta settings.
 3. Run `openssl rand -hex 32` four times. Assign a different result to each
@@ -16,14 +16,14 @@ Caddy obtains and renews the HTTPS certificate. Only Caddy publishes ports.
 4. Start the stack and check the API and web app.
 
 ```sh
-docker compose -f compose.self-host.yml up -d --build --wait
-docker compose -f compose.self-host.yml ps
+docker compose --env-file .env.self-host -f compose.self-host.yml up -d --build --wait
+docker compose --env-file .env.self-host -f compose.self-host.yml ps
 curl -fsS https://app.example.com/healthz
 ```
 
 Wait for certificate issuance and check for `ok`. Visit the same origin in
 a browser and finish [webhook setup and sign-in](meta-app-setup.md#3-connect-webhooks).
-If startup fails, inspect `docker compose -f compose.self-host.yml logs --tail=100`
+If startup fails, inspect `docker compose --env-file .env.self-host -f compose.self-host.yml logs --tail=100`
 locally. Redact credentials and personal data before sharing diagnostics.
 
 On an empty database volume, Postgres creates the database and runs
@@ -38,7 +38,8 @@ Avoid `down -v` unless you intend to erase the volumes.
 ## Environment reference
 
 The binaries read process variables first and load missing values from
-`.env` when present. Compose reads the host file and passes only the settings
+`.env` when present. For self-hosting, `--env-file .env.self-host` keeps deployment
+settings separate from the development `.env`. Compose passes only the settings
 listed in [the deployment file](../compose.self-host.yml). A dash means
 there is no default. CI checks variable names with
 `python3 scripts/check-env-docs.py`.

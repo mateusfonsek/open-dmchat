@@ -81,7 +81,7 @@ Send a message from another Instagram account. Compare the result before
 and after the message without printing any personal data.
 
 ```sh
-docker compose -f compose.self-host.yml exec postgres psql -U dmchat_app -d dmchat -c 'SELECT count(*) FROM raw_event'
+docker compose --env-file .env.self-host -f compose.self-host.yml exec postgres psql -U dmchat_app -d dmchat -c 'SELECT count(*) FROM raw_event'
 ```
 
 If sign-in fails, check the exact redirect URI, tester acceptance and

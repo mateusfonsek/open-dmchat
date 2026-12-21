@@ -22,8 +22,8 @@ for key generation and the environment reference.
 
 ```sh
 umask 077
-cp .env.self-host.example .env  # first install only, fill in all values
-docker compose -f compose.self-host.yml up -d --build --wait
+cp -n .env.self-host.example .env.self-host  # first install only, fill in all values
+docker compose --env-file .env.self-host -f compose.self-host.yml up -d --build --wait
 ```
 
 Open your HTTPS origin and finish webhook verification before signing in.

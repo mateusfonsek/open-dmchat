@@ -1,6 +1,7 @@
 /target
 .env
 .env.local
+.env.self-host
 
 /web/node_modules
 /web/dist
