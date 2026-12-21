@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import {
 	ArrowLeft,
 	Check,
+	History,
 	Image,
 	Link2,
 	Pause,
@@ -11,6 +12,7 @@ import {
 	Workflow,
 	Zap,
 } from "lucide-react";
+import { Activity } from "./Activity";
 import type { Automation } from "./generated/Automation";
 import type { FieldError } from "./generated/FieldError";
 import type { MediaItem } from "./generated/MediaItem";
@@ -35,6 +37,7 @@ export function Automations({ accountId, t, language }: Props) {
 	const base = `/api/accounts/${accountId}/automations`;
 	const [list, setList] = useState<Automation[]>();
 	const [open, setOpen] = useState<Automation>();
+	const [activity, setActivity] = useState<Automation>();
 	const [failed, setFailed] = useState(false);
 	const [notice, setNotice] = useState<string>();
 	const [posts, setPosts] = useState<MediaItem[]>();
@@ -93,19 +96,39 @@ export function Automations({ accountId, t, language }: Props) {
 		const caption = posts?.find((p) => p.id === mediaId)?.caption;
 		return caption || t.post.replace("{id}", mediaId);
 	}
+	const activityView = activity && (
+		<Activity
+			accountId={accountId}
+			automationId={activity.id}
+			key={activity.id}
+			backLabel={open ? t.templateName : t.back}
+			onBack={() => setActivity(undefined)}
+			t={t}
+			language={language}
+		/>
+	);
 	if (open)
+		// The editor stays mounted while its Activity is open, so unsaved
+		// edits are still there on the way back.
 		return (
-			<Editor
-				accountId={accountId}
-				automation={open}
-				key={open.id}
-				onBack={() => setOpen(undefined)}
-				onSaved={update}
-				onDeleted={deleted}
-				t={t}
-				language={language}
-			/>
+			<>
+				<div hidden={!!activity}>
+					<Editor
+						accountId={accountId}
+						automation={open}
+						key={open.id}
+						onBack={() => setOpen(undefined)}
+						onActivity={() => setActivity(open)}
+						onSaved={update}
+						onDeleted={deleted}
+						t={t}
+						language={language}
+					/>
+				</div>
+				{activityView}
+			</>
 		);
+	if (activityView) return activityView;
 	return (
 		<>
 			<div className="heading">
@@ -135,6 +158,14 @@ export function Automations({ accountId, t, language }: Props) {
 								<strong>{t.templateName}</strong>
 								<span className="scope">{postLabel(a)}</span>
 								<Status automation={a} t={t} />
+							</button>
+							<button
+								className="activity-link"
+								type="button"
+								onClick={() => setActivity(a)}
+							>
+								<History size={17} />
+								{t.activity.open}
 							</button>
 						</li>
 					))}
@@ -201,6 +232,7 @@ function Errors({ errors, t }: { errors: FieldError[]; t: Texts }) {
 type EditorProps = Props & {
 	automation: Automation;
 	onBack: () => void;
+	onActivity: () => void;
 	onSaved: (a: Automation) => void;
 	onDeleted: (id: string) => void;
 };
@@ -209,6 +241,7 @@ function Editor({
 	accountId,
 	automation,
 	onBack,
+	onActivity,
 	onSaved,
 	onDeleted,
 	t,
@@ -361,6 +394,10 @@ function Editor({
 			<div className="heading">
 				<h1>{t.templateName}</h1>
 				<Status automation={automation} t={t} />
+				<button className="activity-link" type="button" onClick={onActivity}>
+					<History size={17} />
+					{t.activity.open}
+				</button>
 			</div>
 			<p>{t.templateHint}</p>
 

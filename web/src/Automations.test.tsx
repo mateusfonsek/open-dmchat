@@ -316,3 +316,36 @@ it("keeps edited welcome fields when toggled off and on", async () => {
 		answers: { welcome_text: "Welcome!", welcome_button_title: "Continue" },
 	});
 });
+
+it("opens each automation's Activity from the list and from the editor", async () => {
+	const calls: string[] = [];
+	vi.stubGlobal(
+		"fetch",
+		vi.fn(async (url: string) => {
+			calls.push(url);
+			if (url.endsWith("/media")) return json([post]);
+			if (url.endsWith("/runs")) return json({ runs: [], next_cursor: null });
+			return json([draft]);
+		}),
+	);
+	render(<Automations accountId="acc" t={messages.en} language="en" />);
+	fireEvent.click(await screen.findByText("Activity"));
+	await screen.findByText("No runs yet. Matching comments will show up here.");
+	expect(calls).toContain("/api/accounts/acc/automations/a1/runs");
+	fireEvent.click(screen.getByText("Automations"));
+	fireEvent.click(await screen.findByText("Comment → DM link"));
+
+	// Unsaved edits survive a visit to the Activity.
+	fireEvent.change(await screen.findByLabelText("Message"), {
+		target: { value: "Unsaved text" },
+	});
+	fireEvent.click(screen.getByRole("button", { name: "Activity" }));
+	await screen.findByText("No runs yet. Matching comments will show up here.");
+	fireEvent.click(screen.getByRole("button", { name: "Comment → DM link" }));
+	expect((screen.getByLabelText("Message") as HTMLTextAreaElement).value).toBe(
+		"Unsaved text",
+	);
+	expect(
+		screen.queryByText("No runs yet. Matching comments will show up here."),
+	).toBeNull();
+});
