@@ -95,3 +95,23 @@ impl Comment {
         delivery(vec![self.entry(ig_account_id)])
     }
 }
+
+/// The `entry[]` item of an echo: a message Instagram account
+/// `ig_account_id` sent to contact `to` (DMChat's send or a human reply).
+pub fn echo_entry(ig_account_id: &str, to: &str, mid: &str, text: &str) -> Value {
+    json!({
+        "id": ig_account_id,
+        "time": 1_893_456_000,
+        "messaging": [{
+            "sender": { "id": ig_account_id },
+            "recipient": { "id": to },
+            "timestamp": 1_893_456_000_000_i64,
+            "message": { "mid": mid, "is_echo": true, "text": text }
+        }]
+    })
+}
+
+/// A delivery holding one echo (see [`echo_entry`]).
+pub fn echo(ig_account_id: &str, to: &str, mid: &str, text: &str) -> Value {
+    delivery(vec![echo_entry(ig_account_id, to, mid, text)])
+}

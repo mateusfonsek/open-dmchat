@@ -15,6 +15,37 @@ pub async fn upsert_from_inbound(
     username: Option<&str>,
     now: DateTime<Utc>,
 ) -> sqlx::Result<Uuid> {
+    let contact_id = upsert(
+        &mut *conn,
+        account_id,
+        channel_account_id,
+        external_id,
+        username,
+        now,
+    )
+    .await?;
+    sqlx::query(
+        "UPDATE contact SET last_inbound_at = greatest(last_inbound_at, $3)
+          WHERE account_id = $1 AND id = $2",
+    )
+    .bind(account_id)
+    .bind(contact_id)
+    .bind(now)
+    .execute(&mut *conn)
+    .await?;
+    Ok(contact_id)
+}
+
+/// Finds or creates the contact behind a channel identity without recording
+/// inbound activity (e.g. the recipient of a message the account sent).
+pub async fn upsert(
+    conn: &mut PgConnection,
+    account_id: Uuid,
+    channel_account_id: Uuid,
+    external_id: &str,
+    username: Option<&str>,
+    now: DateTime<Utc>,
+) -> sqlx::Result<Uuid> {
     // Serialise first contact creation for one identity.
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
         .bind(format!(
@@ -60,15 +91,6 @@ pub async fn upsert_from_inbound(
             id
         }
     };
-    sqlx::query(
-        "UPDATE contact SET last_inbound_at = greatest(last_inbound_at, $3)
-          WHERE account_id = $1 AND id = $2",
-    )
-    .bind(account_id)
-    .bind(contact_id)
-    .bind(now)
-    .execute(&mut *conn)
-    .await?;
     Ok(contact_id)
 }
 
@@ -88,4 +110,38 @@ pub async fn identity(
     .bind(channel_account_id)
     .fetch_optional(conn)
     .await
+}
+
+/// Until when automations are paused for the contact.
+pub async fn paused_until(
+    conn: &mut PgConnection,
+    account_id: Uuid,
+    contact_id: Uuid,
+) -> sqlx::Result<Option<DateTime<Utc>>> {
+    sqlx::query_scalar("SELECT paused_until FROM contact WHERE account_id = $1 AND id = $2")
+        .bind(account_id)
+        .bind(contact_id)
+        .fetch_optional(conn)
+        .await
+        .map(Option::flatten)
+}
+
+/// Pauses automations for the contact until `until` (a human reply). An
+/// existing pause is only ever extended.
+pub async fn pause(
+    conn: &mut PgConnection,
+    account_id: Uuid,
+    contact_id: Uuid,
+    until: DateTime<Utc>,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE contact SET paused_until = greatest(paused_until, $3)
+          WHERE account_id = $1 AND id = $2",
+    )
+    .bind(account_id)
+    .bind(contact_id)
+    .bind(until)
+    .execute(conn)
+    .await?;
+    Ok(())
 }

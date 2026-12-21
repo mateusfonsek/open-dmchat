@@ -88,6 +88,12 @@ pub async fn handle(ctx: &WorkerContext, conn: &mut PgConnection, job: &Job) -> 
     let now = ctx.clock.now();
     match sent {
         Ok(sent) => {
+            if sent.message_id.is_none()
+                && matches!(message.kind.as_str(), "private_reply" | "message")
+            {
+                // Its echo cannot be matched: it may be taken for a human reply.
+                tracing::warn!(outbound_message_id = %id, "message sent without a platform message id");
+            }
             run::mark_sent(conn, account_id, id, sent.message_id.as_deref(), now).await?;
         }
         Err(error @ GraphError::Transport(_)) => return Err(error.into()),

@@ -4,7 +4,7 @@
 //! "time":..., "changes":[...]} | {"id":..., "messaging":[...]}]}`. Meta may
 //! batch entries for several Instagram accounts in one delivery.
 
-use dmchat_channel_sdk::{ChannelEvent, CommentCreated, WebhookEntry};
+use dmchat_channel_sdk::{ChannelEvent, CommentCreated, MessageEchoed, WebhookEntry};
 use serde_json::Value;
 
 /// The `object` value of Instagram deliveries.
@@ -61,6 +61,8 @@ pub fn entries(
 pub enum EventParseError {
     #[error("comment change {0} lacks {1}")]
     MalformedComment(usize, &'static str),
+    #[error("messaging item {0} lacks {1}")]
+    MalformedMessaging(usize, &'static str),
 }
 
 /// Parses the events of one entry. Items DMChat does not handle yet are
@@ -69,15 +71,41 @@ pub enum EventParseError {
 /// Comments arrive as `changes[] {field: "comments", value: {id, text,
 /// from: {id, username}, media: {id}, parent_id?}}`; the comment id may also
 /// be named `comment_id`, so both are accepted.
+///
+/// Echoes arrive as `messaging[] {sender: {id: <IG_ID>}, recipient: {id:
+/// <IGSID>}, message: {mid, is_echo: true, text?, attachments?}}`. Other
+/// messaging items (messages, taps, reads) are not handled yet.
 pub fn events(entry: &WebhookEntry) -> Vec<Result<ChannelEvent, EventParseError>> {
     let changes = entry.body.get("changes").and_then(Value::as_array);
-    changes
+    let comments = changes
         .into_iter()
         .flatten()
         .enumerate()
         .filter(|(_, change)| change.get("field").and_then(Value::as_str) == Some("comments"))
-        .map(|(index, change)| comment(index, change.get("value").unwrap_or(&Value::Null)))
-        .collect()
+        .map(|(index, change)| comment(index, change.get("value").unwrap_or(&Value::Null)));
+    let messaging = entry.body.get("messaging").and_then(Value::as_array);
+    let echoes = messaging
+        .into_iter()
+        .flatten()
+        .enumerate()
+        .filter(|(_, item)| {
+            item.get("message")
+                .and_then(|m| m.get("is_echo"))
+                .and_then(Value::as_bool)
+                == Some(true)
+        })
+        .map(|(index, item)| echo(index, item));
+    comments.chain(echoes).collect()
+}
+
+fn echo(index: usize, item: &Value) -> Result<ChannelEvent, EventParseError> {
+    let missing = |what| EventParseError::MalformedMessaging(index, what);
+    let message = &item["message"];
+    Ok(ChannelEvent::MessageEchoed(MessageEchoed {
+        mid: id_of(message.get("mid")).ok_or(missing("message.mid"))?,
+        to_id: id_of(item.get("recipient").and_then(|r| r.get("id")))
+            .ok_or(missing("recipient.id"))?,
+    }))
 }
 
 fn id_of(value: Option<&Value>) -> Option<String> {
@@ -176,6 +204,39 @@ mod tests {
                 body: json!({"messaging": []})
             })
             .is_empty()
+        );
+    }
+
+    #[test]
+    fn parses_echoes_and_skips_other_messaging_items() {
+        let parsed = events(&WebhookEntry {
+            channel_account_id: "1000".into(),
+            body: json!({"id": "1000", "time": 1, "messaging": [
+                {"sender": {"id": "1000"}, "recipient": {"id": "u1"}, "timestamp": 1,
+                 "message": {"mid": "e1", "is_echo": true, "text": "hi"}},
+                {"sender": {"id": "1000"}, "recipient": {"id": "u1"}, "timestamp": 1,
+                 "message": {"mid": "e2", "is_echo": true, "attachments": [{"type": "template"}]}},
+                {"sender": {"id": "u1"}, "recipient": {"id": "1000"}, "timestamp": 1,
+                 "message": {"mid": "m1", "text": "hello"}},
+                {"sender": {"id": "u1"}, "recipient": {"id": "1000"}, "timestamp": 1,
+                 "read": {"mid": "e1"}},
+                {"sender": {"id": "1000"}, "timestamp": 1,
+                 "message": {"mid": "e3", "is_echo": true}}
+            ]}),
+        });
+        assert_eq!(
+            parsed,
+            [
+                Ok(ChannelEvent::MessageEchoed(MessageEchoed {
+                    mid: "e1".into(),
+                    to_id: "u1".into(),
+                })),
+                Ok(ChannelEvent::MessageEchoed(MessageEchoed {
+                    mid: "e2".into(),
+                    to_id: "u1".into(),
+                })),
+                Err(EventParseError::MalformedMessaging(4, "recipient.id")),
+            ]
         );
     }
 

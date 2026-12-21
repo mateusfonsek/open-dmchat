@@ -35,11 +35,12 @@ pub struct WebhookEntry {
 /// A normalised inbound event of a channel account.
 ///
 /// Later tickets add `MessageReceived`, `ButtonTapped` (postbacks and quick
-/// replies), `MessageEchoed` and `MessageRead`.
+/// replies) and `MessageRead`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ChannelEvent {
     CommentCreated(CommentCreated),
+    MessageEchoed(MessageEchoed),
 }
 
 /// Someone commented on a post of the channel account.
@@ -56,4 +57,17 @@ pub struct CommentCreated {
     pub from_username: Option<String>,
     /// The comment this one replies to; `None` for a root comment.
     pub parent_id: Option<String>,
+}
+
+/// A message the channel account sent, echoed back by the channel: either
+/// one of DMChat's sends or a message someone sent from the channel's own
+/// app (a human reply).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MessageEchoed {
+    /// Platform message id; the same id the send API returned for DMChat's
+    /// own sends.
+    pub mid: String,
+    /// The contact's platform id (the recipient of the message).
+    pub to_id: String,
+    // No text: Release 0 has no inbox, so the owner's messages are not kept.
 }
