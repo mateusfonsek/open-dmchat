@@ -1,0 +1,104 @@
+import { expect, it } from "vitest";
+import { messages } from "./i18n";
+import {
+	describe as describeError,
+	isHttpsUrl,
+	type LinkAnswers,
+	parseKeywords,
+	validate,
+} from "./quickAutomation";
+
+const valid: LinkAnswers = {
+	post_scope: "specific",
+	media_id: "8000000000000001",
+	keywords: ["link"],
+	link_text: "Here it is",
+	link_buttons: [{ title: "Open", url: "https://example.com" }],
+};
+
+const codes = (answers: Partial<LinkAnswers>) =>
+	validate({ ...valid, ...answers }).map(
+		(e) =>
+			`${e.field}${e.index === null ? "" : `[${e.index}].${e.part}`}:${e.code}${e.limit === null ? "" : `/${e.limit}${e.unit ?? ""}`}`,
+	);
+
+it("accepts a complete form", () => {
+	expect(validate(valid)).toEqual([]);
+	expect(codes({ post_scope: "any", media_id: null })).toEqual([]);
+});
+
+it("requires a post for the specific scope and at least one keyword", () => {
+	expect(codes({ media_id: null, keywords: [] })).toEqual([
+		"media_id:required",
+		"keywords:required",
+	]);
+	expect(codes({ keywords: ["!!"] })).toEqual(["keywords:required"]);
+	expect(codes({ keywords: ["🔥"] })).toEqual([]);
+});
+
+it("limits text to 640 characters with buttons and 1000 bytes without", () => {
+	expect(codes({ link_text: "é".repeat(640) })).toEqual([]);
+	expect(codes({ link_text: "a".repeat(641) })).toEqual([
+		"link_text:too_long/640chars",
+	]);
+	// Without buttons the limit is in bytes: 'é' takes two.
+	expect(codes({ link_text: "é".repeat(500), link_buttons: [] })).toEqual([
+		"link_buttons:too_few/1",
+	]);
+	expect(codes({ link_text: "é".repeat(501), link_buttons: [] })).toEqual([
+		"link_text:too_long/1000bytes",
+		"link_buttons:too_few/1",
+	]);
+	expect(codes({ link_text: "  " })).toEqual(["link_text:required"]);
+});
+
+it("allows one to three buttons with short titles and https links", () => {
+	const button = valid.link_buttons[0];
+	expect(
+		codes({
+			link_buttons: [
+				{ title: "x".repeat(21), url: "http://example.com" },
+				{ title: "", url: "" },
+				button,
+				button,
+			],
+		}),
+	).toEqual([
+		"link_buttons:too_many/3",
+		"link_buttons[0].title:too_long/20chars",
+		"link_buttons[0].url:invalid_url",
+		"link_buttons[1].title:required",
+		"link_buttons[1].url:required",
+	]);
+});
+
+it("recognises https links only", () => {
+	expect(isHttpsUrl("https://example.com/a?b=1")).toBe(true);
+	for (const bad of [
+		"http://example.com",
+		"example.com",
+		" https://example.com",
+		"https://",
+	])
+		expect(isHttpsUrl(bad)).toBe(false);
+});
+
+it("splits keywords on commas", () => {
+	expect(parseKeywords(" link, guia , ,🔥")).toEqual(["link", "guia", "🔥"]);
+});
+
+it("explains every error in English and Brazilian Portuguese", () => {
+	const [tooLong] = validate({ ...valid, link_text: "a".repeat(641) });
+	expect(describeError(tooLong, messages.en.errors)).toBe(
+		"Too long: at most 640 characters.",
+	);
+	expect(describeError(tooLong, messages["pt-BR"].errors)).toBe(
+		"Muito longo: no máximo 640 caracteres.",
+	);
+	expect(Object.keys(messages["pt-BR"]).sort()).toEqual(
+		Object.keys(messages.en).sort(),
+	);
+	expect(Object.keys(messages["pt-BR"].errors).sort()).toEqual(
+		Object.keys(messages.en.errors).sort(),
+	);
+});

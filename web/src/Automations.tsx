@@ -1,0 +1,455 @@
+import { useEffect, useRef, useState } from "react";
+import {
+	ArrowLeft,
+	Check,
+	Image,
+	Link2,
+	Plus,
+	Trash2,
+	Workflow,
+	Zap,
+} from "lucide-react";
+import type { Automation } from "./generated/Automation";
+import type { FieldError } from "./generated/FieldError";
+import type { MediaItem } from "./generated/MediaItem";
+import type { Language, Texts } from "./i18n";
+import {
+	describe,
+	errorsFor,
+	LIMITS,
+	type LinkAnswers,
+	parseKeywords,
+	textLimit,
+	validate,
+} from "./quickAutomation";
+
+const TEMPLATE = "comment-to-dm-link";
+
+type Props = { accountId: string; t: Texts; language: Language };
+
+/** The Account's automations, and the Quick Automation editor. */
+export function Automations({ accountId, t, language }: Props) {
+	const base = `/api/accounts/${accountId}/automations`;
+	const [list, setList] = useState<Automation[]>();
+	const [open, setOpen] = useState<Automation>();
+	const [failed, setFailed] = useState(false);
+	useEffect(() => {
+		let current = true;
+		fetch(base)
+			.then((res) => (res.ok ? res.json() : Promise.reject()))
+			.then((data: Automation[]) => current && setList(data))
+			.catch(() => current && setFailed(true));
+		return () => {
+			current = false;
+		};
+	}, [base]);
+	async function create() {
+		try {
+			const res = await fetch(base, {
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({ template_id: TEMPLATE, language }),
+			});
+			if (!res.ok) throw Error();
+			const created: Automation = await res.json();
+			setList((items) => [created, ...(items ?? [])]);
+			setOpen(created);
+		} catch {
+			setFailed(true);
+		}
+	}
+	function update(saved: Automation) {
+		setOpen(saved);
+		setList((items) => items?.map((a) => (a.id === saved.id ? saved : a)));
+	}
+	if (open)
+		return (
+			<Editor
+				accountId={accountId}
+				automation={open}
+				key={open.id}
+				onBack={() => setOpen(undefined)}
+				onSaved={update}
+				t={t}
+				language={language}
+			/>
+		);
+	return (
+		<>
+			<div className="heading">
+				<h1>{t.automations}</h1>
+				<button className="primary" type="button" onClick={create}>
+					<Plus size={18} />
+					{t.newAutomation}
+				</button>
+			</div>
+			{failed && <p role="alert">{t.failed}</p>}
+			{list === undefined && !failed ? (
+				<p role="status">{t.loading}</p>
+			) : list?.length ? (
+				<ul className="automations">
+					{list.map((a) => (
+						<li key={a.id}>
+							<button className="row" type="button" onClick={() => setOpen(a)}>
+								<Zap size={20} />
+								<strong>{t.templateName}</strong>
+								<span className="scope">
+									{(a.answers as LinkAnswers).post_scope === "any"
+										? t.anyPost
+										: t.onePost}
+								</span>
+								<span className={`badge ${a.status}`}>
+									{t.status[a.status]}
+								</span>
+							</button>
+						</li>
+					))}
+				</ul>
+			) : (
+				!failed && (
+					<div className="empty">
+						<Workflow size={36} />
+						{t.none}
+					</div>
+				)
+			)}
+		</>
+	);
+}
+
+function formatDate(timestamp: string | null, language: Language) {
+	if (!timestamp) return "";
+	// Graph timestamps end in +0000, which not every engine parses.
+	const date = new Date(timestamp.replace(/([+-]\d{2})(\d{2})$/, "$1:$2"));
+	return Number.isNaN(date.getTime()) ? "" : date.toLocaleDateString(language);
+}
+
+function Errors({ errors, t }: { errors: FieldError[]; t: Texts }) {
+	if (!errors.length) return null;
+	return (
+		<small className="error">
+			{errors.map((e) => describe(e, t.errors)).join(" ")}
+		</small>
+	);
+}
+
+type EditorProps = Props & {
+	automation: Automation;
+	onBack: () => void;
+	onSaved: (a: Automation) => void;
+};
+
+function Editor({
+	accountId,
+	automation,
+	onBack,
+	onSaved,
+	t,
+	language,
+}: EditorProps) {
+	const [answers, setAnswers] = useState(
+		() => automation.answers as LinkAnswers,
+	);
+	const [keywords, setKeywords] = useState(() =>
+		(automation.answers as LinkAnswers).keywords.join(", "),
+	);
+	// Stable React keys for the button rows, which can be removed in any order.
+	const nextKey = useRef(0);
+	const [buttonKeys, setButtonKeys] = useState(() =>
+		(automation.answers as LinkAnswers).link_buttons.map(
+			() => nextKey.current++,
+		),
+	);
+	const [errors, setErrors] = useState<FieldError[]>([]);
+	const [notice, setNotice] = useState<string>();
+	const [busy, setBusy] = useState(false);
+	const [posts, setPosts] = useState<MediaItem[] | null>();
+	useEffect(() => {
+		let current = true;
+		fetch(`/api/accounts/${accountId}/media`)
+			.then((res) => (res.ok ? res.json() : Promise.reject()))
+			.then((data: MediaItem[]) => current && setPosts(data))
+			.catch(() => current && setPosts(null));
+		return () => {
+			current = false;
+		};
+	}, [accountId]);
+
+	const change = (patch: Partial<LinkAnswers>) => {
+		setAnswers((a) => ({ ...a, ...patch }));
+		setNotice(undefined);
+	};
+	const setButton = (
+		index: number,
+		patch: Partial<LinkAnswers["link_buttons"][0]>,
+	) =>
+		change({
+			link_buttons: answers.link_buttons.map((b, i) =>
+				i === index ? { ...b, ...patch } : b,
+			),
+		});
+
+	async function submit(activate: boolean) {
+		const found = validate(answers);
+		setErrors(found);
+		if (found.length) {
+			setNotice(t.fix);
+			return;
+		}
+		setBusy(true);
+		try {
+			const uri = `/api/accounts/${accountId}/automations/${automation.id}`;
+			let res = await fetch(uri, {
+				method: "PUT",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({ toggles: automation.toggles, answers }),
+			});
+			if (res.ok && activate)
+				res = await fetch(`${uri}/activate`, { method: "POST" });
+			if (res.status === 422) {
+				setErrors((await res.json()).errors);
+				setNotice(t.fix);
+				return;
+			}
+			if (!res.ok) throw Error();
+			onSaved(await res.json());
+			setNotice(activate ? t.activated : t.saved);
+		} catch {
+			setNotice(t.failed);
+		} finally {
+			setBusy(false);
+		}
+	}
+
+	const text = textLimit(answers);
+	return (
+		<form
+			className="editor"
+			noValidate
+			onSubmit={(e) => {
+				e.preventDefault();
+				submit(false);
+			}}
+		>
+			<button className="back" type="button" onClick={onBack}>
+				<ArrowLeft size={17} />
+				{t.back}
+			</button>
+			<div className="heading">
+				<h1>{t.templateName}</h1>
+				<span className={`badge ${automation.status}`}>
+					{t.status[automation.status]}
+				</span>
+			</div>
+			<p>{t.templateHint}</p>
+
+			<fieldset>
+				<legend>{t.whenComment}</legend>
+				<div className="choices">
+					{(["specific", "any"] as const).map((scope) => (
+						<label key={scope}>
+							<input
+								type="radio"
+								name="post_scope"
+								checked={answers.post_scope === scope}
+								onChange={() =>
+									change({
+										post_scope: scope,
+										media_id: scope === "any" ? null : answers.media_id,
+									})
+								}
+							/>
+							{scope === "any" ? t.anyPost : t.specificPost}
+						</label>
+					))}
+				</div>
+				{answers.post_scope === "specific" && (
+					<>
+						{posts === undefined ? (
+							<p role="status">{t.postsLoading}</p>
+						) : posts === null ? (
+							<p role="alert">{t.postsFailed}</p>
+						) : posts.length === 0 ? (
+							<p>{t.noPosts}</p>
+						) : (
+							<div className="posts">
+								{posts.map((post) => {
+									const picture =
+										post.thumbnail_url ??
+										(post.media_type === "VIDEO" ? null : post.media_url);
+									return (
+										<button
+											type="button"
+											key={post.id}
+											aria-pressed={answers.media_id === post.id}
+											onClick={() => change({ media_id: post.id })}
+										>
+											{picture ? (
+												<img
+													alt=""
+													referrerPolicy="no-referrer"
+													src={picture}
+												/>
+											) : (
+												<span className="thumb">
+													<Image size={22} />
+												</span>
+											)}
+											<span className="caption">
+												{post.caption || t.noCaption}
+											</span>
+											<time>{formatDate(post.timestamp, language)}</time>
+											{answers.media_id === post.id && (
+												<Check className="picked" size={18} />
+											)}
+										</button>
+									);
+								})}
+							</div>
+						)}
+						<Errors errors={errorsFor(errors, "media_id")} t={t} />
+					</>
+				)}
+				<div className="field">
+					<label className="stack" htmlFor="keywords">
+						{t.keywords}
+					</label>
+					<input
+						id="keywords"
+						aria-describedby="keywords-hint"
+						aria-invalid={errors.some((e) => e.field === "keywords")}
+						value={keywords}
+						placeholder={t.keywordsPlaceholder}
+						onChange={(e) => {
+							setKeywords(e.target.value);
+							change({ keywords: parseKeywords(e.target.value) });
+						}}
+					/>
+					<small id="keywords-hint">{t.keywordsHint}</small>
+					<Errors errors={errors.filter((e) => e.field === "keywords")} t={t} />
+				</div>
+			</fieldset>
+
+			<fieldset>
+				<legend>{t.sendLink}</legend>
+				<p className="hint">{t.sendLinkHint}</p>
+				<div className="field">
+					<label className="stack" htmlFor="link_text">
+						{t.linkText}
+					</label>
+					<textarea
+						id="link_text"
+						rows={4}
+						aria-describedby="link_text-count"
+						aria-invalid={errorsFor(errors, "link_text").length > 0}
+						value={answers.link_text}
+						onChange={(e) => change({ link_text: e.target.value })}
+					/>
+					<small
+						id="link_text-count"
+						className={text.used > text.limit ? "error" : undefined}
+					>
+						{text.used}/{text.limit}
+					</small>
+					<Errors errors={errorsFor(errors, "link_text")} t={t} />
+				</div>
+				<div className="field">
+					<span>{t.buttons}</span>
+					{answers.link_buttons.map((button, index) => (
+						<div className="button-row" key={buttonKeys[index]}>
+							<div>
+								<label className="stack">
+									<span className="label">{t.buttonTitle}</span>
+									<input
+										aria-invalid={
+											errorsFor(errors, "link_buttons", index, "title").length >
+											0
+										}
+										value={button.title}
+										onChange={(e) =>
+											setButton(index, { title: e.target.value })
+										}
+									/>
+								</label>
+								<Errors
+									errors={errorsFor(errors, "link_buttons", index, "title")}
+									t={t}
+								/>
+							</div>
+							<div>
+								<label className="stack">
+									<span className="label">{t.buttonUrl}</span>
+									<input
+										type="url"
+										inputMode="url"
+										aria-invalid={
+											errorsFor(errors, "link_buttons", index, "url").length > 0
+										}
+										value={button.url}
+										placeholder="https://example.com"
+										onChange={(e) => setButton(index, { url: e.target.value })}
+									/>
+								</label>
+								<Errors
+									errors={errorsFor(errors, "link_buttons", index, "url")}
+									t={t}
+								/>
+							</div>
+							<button
+								type="button"
+								aria-label={t.removeButton}
+								title={t.removeButton}
+								disabled={answers.link_buttons.length <= 1}
+								onClick={() => {
+									setButtonKeys((keys) => keys.filter((_, i) => i !== index));
+									change({
+										link_buttons: answers.link_buttons.filter(
+											(_, i) => i !== index,
+										),
+									});
+								}}
+							>
+								<Trash2 size={17} />
+							</button>
+						</div>
+					))}
+					{answers.link_buttons.length < LIMITS.buttons && (
+						<button
+							type="button"
+							className="add"
+							onClick={() => {
+								setButtonKeys((keys) => [...keys, nextKey.current++]);
+								change({
+									link_buttons: [
+										...answers.link_buttons,
+										{ title: "", url: "" },
+									],
+								});
+							}}
+						>
+							<Link2 size={17} />
+							{t.addButton}
+						</button>
+					)}
+					<Errors errors={errorsFor(errors, "link_buttons")} t={t} />
+				</div>
+			</fieldset>
+
+			<div className="actions">
+				{notice && <p role="status">{notice}</p>}
+				<button type="submit" disabled={busy}>
+					{t.save}
+				</button>
+				<button
+					className="primary"
+					type="button"
+					disabled={busy}
+					onClick={() => submit(true)}
+				>
+					<Zap size={18} />
+					{automation.status === "active" ? t.publish : t.activate}
+				</button>
+			</div>
+		</form>
+	);
+}

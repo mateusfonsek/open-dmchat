@@ -1,0 +1,173 @@
+import { afterEach, expect, it, vi } from "vitest";
+import {
+	cleanup,
+	fireEvent,
+	render,
+	screen,
+	waitFor,
+} from "@testing-library/react";
+import { Automations } from "./Automations";
+import { messages } from "./i18n";
+
+afterEach(() => {
+	cleanup();
+	vi.unstubAllGlobals();
+});
+
+const draft = {
+	id: "a1",
+	status: "draft",
+	template_id: "comment-to-dm-link",
+	template_version: 1,
+	toggles: {
+		like_comment: false,
+		public_reply: false,
+		welcome_message: false,
+		ask_to_follow: false,
+	},
+	answers: {
+		post_scope: "specific",
+		media_id: null,
+		keywords: [],
+		exclude_keywords: [],
+		include_replies: false,
+		link_text: "Here’s the link you asked for 👇",
+		link_buttons: [{ title: "Open link", url: "" }],
+	},
+	live_version: null,
+	has_unpublished_changes: true,
+	draft_saved: false,
+	created_at: "2030-01-01T00:00:00Z",
+};
+
+const post = {
+	id: "8000000000000001",
+	caption: "New guide",
+	media_type: "IMAGE",
+	media_product_type: "FEED",
+	thumbnail_url: null,
+	media_url: "https://example.com/1.jpg",
+	permalink: null,
+	timestamp: "2029-12-31T10:00:00+0000",
+};
+
+const json = (data: unknown, status = 200) =>
+	new Response(JSON.stringify(data), { status });
+
+function server(override?: (method: string) => Response | undefined) {
+	const calls: { method: string; url: string; body?: unknown }[] = [];
+	const fetch = vi.fn(async (url: string, init?: RequestInit) => {
+		const method = init?.method ?? "GET";
+		const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+		calls.push({ method, url, body });
+		const replaced = override?.(method);
+		if (replaced) return replaced;
+		if (url.endsWith("/media")) return json([post]);
+		if (method === "GET") return json([]);
+		if (method === "POST" && url.endsWith("/automations"))
+			return json(draft, 201);
+		if (method === "PUT")
+			return json({ ...draft, answers: body.answers, draft_saved: true });
+		if (url.endsWith("/activate"))
+			return json({
+				...draft,
+				status: "active",
+				live_version: 1,
+				has_unpublished_changes: false,
+			});
+		return json({}, 404);
+	});
+	vi.stubGlobal("fetch", fetch);
+	return calls;
+}
+
+it("creates the automation, blocks invalid input and activates the link message", async () => {
+	const calls = server();
+	render(<Automations accountId="acc" t={messages.en} language="en" />);
+	fireEvent.click(await screen.findByText("New Quick Automation"));
+	await screen.findByText("New guide");
+	expect(calls[1]).toMatchObject({
+		method: "POST",
+		body: { template_id: "comment-to-dm-link", language: "en" },
+	});
+
+	// Nothing is sent while the form breaks Instagram's limits.
+	fireEvent.change(screen.getByLabelText("Message"), {
+		target: { value: "a".repeat(641) },
+	});
+	fireEvent.click(screen.getByText("Activate"));
+	await screen.findByText("Too long: at most 640 characters.");
+	screen.getByText("Some fields need attention.");
+	expect(calls.some((c) => c.method === "PUT")).toBe(false);
+
+	fireEvent.click(screen.getByText("New guide"));
+	fireEvent.change(screen.getByLabelText("Keywords"), {
+		target: { value: "link, guide" },
+	});
+	fireEvent.change(screen.getByLabelText("Message"), {
+		target: { value: "Here it is" },
+	});
+	fireEvent.change(screen.getByLabelText("Link (https://)"), {
+		target: { value: "https://example.com/guide" },
+	});
+	fireEvent.click(screen.getByText("Add a button"));
+	fireEvent.click(screen.getByText("Add a button"));
+	expect(screen.queryByText("Add a button")).toBeNull();
+	fireEvent.click(screen.getAllByLabelText("Remove button")[2]);
+	fireEvent.click(screen.getAllByLabelText("Remove button")[1]);
+	fireEvent.click(screen.getByText("Activate"));
+	await screen.findByText("Active: matching comments now get the link.");
+
+	const put = calls.find((c) => c.method === "PUT");
+	expect(put?.body).toMatchObject({
+		toggles: draft.toggles,
+		answers: {
+			post_scope: "specific",
+			media_id: post.id,
+			keywords: ["link", "guide"],
+			link_text: "Here it is",
+			link_buttons: [{ title: "Open link", url: "https://example.com/guide" }],
+		},
+	});
+	expect(calls.at(-1)).toMatchObject({
+		method: "POST",
+		url: "/api/accounts/acc/automations/a1/activate",
+	});
+	screen.getByText("Active");
+});
+
+it("shows the server's field errors in Brazilian Portuguese", async () => {
+	server((method) =>
+		method === "PUT"
+			? json(
+					{
+						errors: [
+							{
+								field: "link_buttons",
+								index: 0,
+								part: "url",
+								code: "invalid_url",
+								limit: null,
+								unit: null,
+							},
+						],
+					},
+					422,
+				)
+			: undefined,
+	);
+	render(
+		<Automations accountId="acc" t={messages["pt-BR"]} language="pt-BR" />,
+	);
+	fireEvent.click(await screen.findByText("Nova Automação Rápida"));
+	fireEvent.click(await screen.findByText("Qualquer post"));
+	fireEvent.change(screen.getByLabelText("Palavras-chave"), {
+		target: { value: "link" },
+	});
+	fireEvent.change(screen.getByLabelText("Link (https://)"), {
+		target: { value: "https://example.com" },
+	});
+	fireEvent.click(screen.getByText("Salvar rascunho"));
+	await screen.findByText("Use um link completo com https://.");
+	await waitFor(() => screen.getByText("Alguns campos precisam de atenção."));
+});
