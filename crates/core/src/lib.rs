@@ -1,4 +1,9 @@
-//! Pure domain core of DMChat: domain types, keyword matching, routing policy.
+//! Pure domain core of DMChat: keyword matching, triggers, the routing policy
+//! and the channel messaging policy.
 //!
 //! This crate performs no I/O and depends on no channel crate (ADR-0011).
-//! It is intentionally empty until the tickets that need it land.
+
+pub mod keyword;
+pub mod messaging;
+pub mod route;
+pub mod trigger;

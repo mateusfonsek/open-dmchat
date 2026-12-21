@@ -1,5 +1,15 @@
-//! Pure flow engine: flow schema, validator, the `step` interpreter and
-//! template `render` (ADR-0005).
+//! Pure flow engine: the flow schema and its validator ([`flow`]), the
+//! interpreter [`step`] and Quick Automation templates with [`render`]
+//! (ADR-0005).
 //!
-//! This crate performs no I/O. It is intentionally empty until the tickets
-//! that need it land.
+//! The engine only runs plain flows: toggles and answers are resolved by
+//! `render` before a flow ever reaches `step`. This crate performs no I/O.
+
+pub mod catalog;
+pub mod engine;
+pub mod flow;
+pub mod template;
+
+pub use engine::{ContactSnapshot, Effect, Input, RunState, RunStatus, Step, StepError, step};
+pub use flow::{Flow, FlowError, Node, NodeId};
+pub use template::{Template, render};

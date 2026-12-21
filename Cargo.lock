@@ -421,10 +421,20 @@ dependencies = [
 [[package]]
 name = "dmchat-content"
 version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "url",
+]
 
 [[package]]
 name = "dmchat-core"
 version = "0.1.0"
+dependencies = [
+ "serde",
+ "unicode-normalization",
+ "uuid",
+]
 
 [[package]]
 name = "dmchat-db"
@@ -440,6 +450,13 @@ dependencies = [
 [[package]]
 name = "dmchat-flow-engine"
 version = "0.1.0"
+dependencies = [
+ "dmchat-content",
+ "dmchat-core",
+ "serde",
+ "serde_json",
+ "uuid",
+]
 
 [[package]]
 name = "dmchat-jobs"
@@ -1700,6 +1717,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "sha1_smol"
+version = "1.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bbfa15b3dddfee50a0fff136974b3e1bde555604ba463834a7eb7deb6417705d"
+
+[[package]]
 name = "sha2"
 version = "0.10.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2375,6 +2398,7 @@ dependencies = [
  "getrandom 0.4.4",
  "js-sys",
  "serde_core",
+ "sha1_smol",
  "wasm-bindgen",
 ]
 
