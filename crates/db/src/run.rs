@@ -194,3 +194,121 @@ pub async fn mark_failed(
     .await?;
     Ok(())
 }
+
+/// Statuses of an active run (at most one per contact, ADR-0003).
+const ACTIVE: &str = "('running', 'waiting_question', 'waiting_delay')";
+
+/// The contact's active run, if any.
+pub async fn active_for_contact(
+    conn: &mut PgConnection,
+    account_id: Uuid,
+    contact_id: Uuid,
+) -> sqlx::Result<Option<Uuid>> {
+    sqlx::query_scalar(&format!(
+        "SELECT id FROM run WHERE account_id = $1 AND contact_id = $2 AND status IN {ACTIVE}"
+    ))
+    .bind(account_id)
+    .bind(contact_id)
+    .fetch_optional(conn)
+    .await
+}
+
+/// Cancels the contact's active run with `reason` (`superseded`,
+/// `human_reply`, ...). Bumps `wait_seq`, so its pending timers do nothing
+/// (ADR-0004). Returns the cancelled run.
+pub async fn cancel_active(
+    conn: &mut PgConnection,
+    account_id: Uuid,
+    contact_id: Uuid,
+    reason: &str,
+    now: DateTime<Utc>,
+) -> sqlx::Result<Option<Uuid>> {
+    sqlx::query_scalar(&format!(
+        "UPDATE run SET status = 'cancelled', cancel_reason = $3, wait_seq = wait_seq + 1,
+                        updated_at = $4, ended_at = $4
+          WHERE account_id = $1 AND contact_id = $2 AND status IN {ACTIVE}
+         RETURNING id"
+    ))
+    .bind(account_id)
+    .bind(contact_id)
+    .bind(reason)
+    .bind(now)
+    .fetch_optional(conn)
+    .await
+}
+
+/// Runs started for the contact since `since` (any outcome).
+pub async fn count_since(
+    conn: &mut PgConnection,
+    account_id: Uuid,
+    contact_id: Uuid,
+    since: DateTime<Utc>,
+) -> sqlx::Result<i64> {
+    sqlx::query_scalar(
+        "SELECT count(*) FROM run WHERE account_id = $1 AND contact_id = $2 AND created_at > $3",
+    )
+    .bind(account_id)
+    .bind(contact_id)
+    .bind(since)
+    .fetch_one(conn)
+    .await
+}
+
+/// Whether `platform_message_id` is one of DMChat's recorded sends.
+pub async fn is_our_send(
+    conn: &mut PgConnection,
+    account_id: Uuid,
+    platform_message_id: &str,
+) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM outbound_message
+                         WHERE account_id = $1 AND platform_message_id = $2)",
+    )
+    .bind(account_id)
+    .bind(platform_message_id)
+    .fetch_one(conn)
+    .await
+}
+
+/// Whether the contact has outbound messages not yet recorded as sent or
+/// failed: one of them may be on its way, and its echo may arrive before its
+/// platform message id is recorded.
+pub async fn has_unsettled_outbound(
+    conn: &mut PgConnection,
+    account_id: Uuid,
+    contact_id: Uuid,
+) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM outbound_message
+                         WHERE account_id = $1 AND contact_id = $2
+                           AND status NOT IN ('sent', 'failed'))",
+    )
+    .bind(account_id)
+    .bind(contact_id)
+    .fetch_one(conn)
+    .await
+}
+
+/// Stops a run that was just computed but whose effects are not applied
+/// (a loop guard): it is recorded as cancelled with `reason`, whatever status
+/// the engine gave it. Bumps `wait_seq` like [`cancel_active`].
+pub async fn stop(
+    conn: &mut PgConnection,
+    account_id: Uuid,
+    run_id: Uuid,
+    reason: &str,
+    now: DateTime<Utc>,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE run SET status = 'cancelled', cancel_reason = $3, wait_seq = wait_seq + 1,
+                        updated_at = $4, ended_at = $4
+          WHERE account_id = $1 AND id = $2",
+    )
+    .bind(account_id)
+    .bind(run_id)
+    .bind(reason)
+    .bind(now)
+    .execute(conn)
+    .await?;
+    Ok(())
+}

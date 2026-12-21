@@ -157,3 +157,52 @@ pub async fn credentials(
         },
     ))
 }
+
+/// An Account's routing settings (ADR-0012).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, sqlx::FromRow)]
+pub struct Settings {
+    /// How long a human reply pauses the contact (1–720).
+    pub human_reply_pause_hours: i32,
+    /// Loop guard: steps one run may execute (1–1000).
+    pub max_steps_per_run: i32,
+    /// Loop guard: runs one contact may start per hour (1–1000).
+    pub max_runs_per_contact_per_hour: i32,
+}
+
+impl Settings {
+    pub const PAUSE_HOURS: std::ops::RangeInclusive<i32> = 1..=720;
+    pub const GUARD: std::ops::RangeInclusive<i32> = 1..=1000;
+}
+
+/// The Account's settings. Run inside the Account's scope.
+pub async fn settings(conn: &mut PgConnection, account_id: Uuid) -> sqlx::Result<Option<Settings>> {
+    sqlx::query_as(
+        "SELECT human_reply_pause_hours, max_steps_per_run, max_runs_per_contact_per_hour
+           FROM account WHERE id = $1",
+    )
+    .bind(account_id)
+    .fetch_optional(conn)
+    .await
+}
+
+/// Replaces the Account's settings (validated by the caller against the
+/// ranges above; the database enforces them too). Run inside the Account's
+/// scope.
+pub async fn update_settings(
+    conn: &mut PgConnection,
+    account_id: Uuid,
+    settings: Settings,
+) -> sqlx::Result<Option<Settings>> {
+    sqlx::query_as(
+        "UPDATE account SET human_reply_pause_hours = $2, max_steps_per_run = $3,
+                            max_runs_per_contact_per_hour = $4
+          WHERE id = $1
+         RETURNING human_reply_pause_hours, max_steps_per_run, max_runs_per_contact_per_hour",
+    )
+    .bind(account_id)
+    .bind(settings.human_reply_pause_hours)
+    .bind(settings.max_steps_per_run)
+    .bind(settings.max_runs_per_contact_per_hour)
+    .fetch_optional(conn)
+    .await
+}

@@ -4,12 +4,18 @@
 //! outbound messages are committed in this job's transaction, and a send job
 //! is queued for each message (ADR-0009). The run's first message is the
 //! comment's private reply (ADR-0013).
+//!
+//! Routing safety (ADR-0003, ADR-0012): a paused contact or one over the
+//! runs-per-hour guard starts nothing (the comment records why); a new run
+//! cancels the contact's active run (`superseded`) before it is inserted; a
+//! run whose first steps exceed the steps guard is stopped
+//! (`max_steps_per_run`) before any of its effects.
 
 use anyhow::{Context, Result};
 use chrono::Duration;
 use dmchat_core::{
     messaging::{self, Delivery},
-    route::{self, ContactState, Decision, Event},
+    route::{self, Decision, Event, Policy},
     trigger::{Comment, CommentTrigger, LiveTrigger, PostScope},
 };
 use dmchat_db::{
@@ -24,6 +30,7 @@ use serde_json::json;
 use sqlx::PgConnection;
 use uuid::Uuid;
 
+use super::routing;
 use crate::{Outcome, WorkerContext};
 
 /// How long to wait before retrying when the contact's lock is taken.
@@ -59,13 +66,20 @@ pub async fn handle(ctx: &WorkerContext, conn: &mut PgConnection, job: &Job) -> 
         text: comment.text.clone(),
         is_reply: comment.parent_id.is_some(),
     });
-    match route::route(&event, &ContactState::default(), &live) {
-        Decision::Record => {
+    let state =
+        routing::contact_state(conn, account_id, comment.contact_id, ctx.clock.now()).await?;
+    match route::route(&event, &state, &live) {
+        Decision::Record | Decision::PauseContact { .. } => {
             inbound::mark_comment(conn, account_id, id, "recorded", None).await?;
+        }
+        Decision::Hold(reason) => {
+            tracing::info!(%account_id, contact_id = %comment.contact_id, reason = reason.as_str(), "comment held back");
+            inbound::hold_comment(conn, account_id, id, reason.as_str()).await?;
         }
         Decision::StartRun {
             automation_id,
             trigger_id,
+            supersedes: _,
         } => {
             let flow_version_id = versions
                 .iter()
@@ -79,6 +93,7 @@ pub async fn handle(ctx: &WorkerContext, conn: &mut PgConnection, job: &Job) -> 
                 automation_id,
                 flow_version_id,
                 &comment,
+                &state.policy,
             )
             .await?;
             inbound::mark_comment(conn, account_id, id, "started_run", run_id).await?;
@@ -117,11 +132,19 @@ async fn start_run(
     automation_id: Uuid,
     flow_version_id: Uuid,
     comment: &CommentEvent,
+    policy: &Policy,
 ) -> Result<Option<Uuid>> {
     let now = ctx.clock.now();
     let Some(flow) = automation::flow_version(conn, account_id, flow_version_id).await? else {
         return Ok(None);
     };
+    // The newer run always wins (ADR-0003): free the contact's single active
+    // run slot before inserting this one.
+    if let Some(previous) =
+        run::cancel_active(conn, account_id, comment.contact_id, "superseded", now).await?
+    {
+        tracing::debug!(%account_id, run_id = %previous, "run superseded");
+    }
     let identity = contact::identity(
         conn,
         account_id,
@@ -179,6 +202,16 @@ async fn start_run(
         now,
     )
     .await?;
+    if !policy.allows_steps(0, step.executed.len()) {
+        // Loop guard: log the steps allowed, then stop before any effect.
+        let allowed = usize::try_from(policy.max_steps_per_run).unwrap_or(usize::MAX);
+        for (node_id, node_type) in step.executed.iter().take(allowed) {
+            run::log_step(conn, account_id, run_id, *node_id, node_type, now).await?;
+        }
+        run::stop(conn, account_id, run_id, "max_steps_per_run", now).await?;
+        tracing::warn!(%account_id, %run_id, "run stopped by the steps-per-run guard");
+        return Ok(Some(run_id));
+    }
     for (node_id, node_type) in &step.executed {
         run::log_step(conn, account_id, run_id, *node_id, node_type, now).await?;
     }

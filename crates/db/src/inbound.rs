@@ -91,3 +91,99 @@ pub async fn mark_comment(
     .await?;
     Ok(())
 }
+
+/// Records that a comment matched a trigger but a safety rule held it back
+/// (`paused`, `max_runs_per_hour`).
+pub async fn hold_comment(
+    conn: &mut PgConnection,
+    account_id: Uuid,
+    id: Uuid,
+    reason: &str,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE comment_event SET status = 'recorded', hold_reason = $3
+          WHERE account_id = $1 AND id = $2",
+    )
+    .bind(account_id)
+    .bind(id)
+    .bind(reason)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+pub struct NewEcho<'a> {
+    pub channel_account_id: Uuid,
+    pub contact_id: Uuid,
+    pub mid: &'a str,
+    pub text: Option<&'a str>,
+}
+
+/// Records an echo of a message the account sent. Returns `None` when the
+/// same message was already recorded for this Account (a duplicate delivery).
+pub async fn insert_echo(
+    conn: &mut PgConnection,
+    account_id: Uuid,
+    echo: NewEcho<'_>,
+    now: DateTime<Utc>,
+) -> sqlx::Result<Option<Uuid>> {
+    sqlx::query_scalar(
+        "INSERT INTO message_event (id, account_id, channel_account_id, contact_id, kind, mid,
+                                    text, received_at)
+         VALUES ($1, $2, $3, $4, 'echo', $5, $6, $7)
+         ON CONFLICT (account_id, mid) DO NOTHING
+         RETURNING id",
+    )
+    .bind(Uuid::new_v4())
+    .bind(account_id)
+    .bind(echo.channel_account_id)
+    .bind(echo.contact_id)
+    .bind(echo.mid)
+    .bind(echo.text)
+    .bind(now)
+    .fetch_optional(conn)
+    .await
+}
+
+#[derive(Debug, Clone, FromRow)]
+pub struct MessageEvent {
+    pub id: Uuid,
+    pub contact_id: Uuid,
+    pub kind: String,
+    pub mid: String,
+    pub status: String,
+    pub received_at: DateTime<Utc>,
+}
+
+/// Loads a messaging event and locks it until the transaction ends.
+pub async fn find_message_for_update(
+    conn: &mut PgConnection,
+    account_id: Uuid,
+    id: Uuid,
+) -> sqlx::Result<Option<MessageEvent>> {
+    sqlx::query_as(
+        "SELECT id, contact_id, kind, mid, status, received_at
+           FROM message_event WHERE account_id = $1 AND id = $2 FOR UPDATE",
+    )
+    .bind(account_id)
+    .bind(id)
+    .fetch_optional(conn)
+    .await
+}
+
+/// Records what routing decided for a messaging event (`recorded`,
+/// `human_reply`).
+pub async fn mark_message(
+    conn: &mut PgConnection,
+    account_id: Uuid,
+    id: Uuid,
+    status: &str,
+) -> sqlx::Result<()> {
+    sqlx::query("UPDATE message_event SET status = $3 WHERE account_id = $1 AND id = $2")
+        .bind(account_id)
+        .bind(id)
+        .bind(status)
+        .execute(conn)
+        .await?;
+    Ok(())
+}

@@ -6,6 +6,7 @@
 mod auth;
 mod automations;
 pub mod config;
+mod settings;
 mod webhook;
 
 use std::sync::Arc;

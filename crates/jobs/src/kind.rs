@@ -23,3 +23,9 @@ pub const PROCESS_COMMENT: &str = "process_comment";
 /// to preserve effect order. Calls to Meta never hold the contact lock (ADR-0004).
 /// Payload: `{"outbound_message_id": "<uuid>"}`.
 pub const SEND_OUTBOUND: &str = "send_outbound";
+
+/// Route one recorded messaging event (Release 0: an echo, which may be a
+/// human reply). Account job, partitioned by contact like
+/// [`PROCESS_COMMENT`], so a contact's comments and messages are handled one
+/// at a time in arrival order. Payload: `{"message_event_id": "<uuid>"}`.
+pub const PROCESS_MESSAGE: &str = "process_message";
