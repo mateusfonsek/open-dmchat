@@ -125,9 +125,18 @@ impl SendMessage {
     }
 }
 
+/// The trigger is stored separately from the flow.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FlowOrigin {
+    Comment,
+    Other,
+}
+
 /// Why a flow cannot run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FlowError {
+    /// Comment actions must precede the first message of a comment-started run.
+    MisplacedCommentAction(NodeId),
     InvalidPublicReplies(NodeId),
     /// `start` names a node that does not exist.
     MissingStart(NodeId),
@@ -150,19 +159,48 @@ pub enum FlowError {
 
 impl Flow {
     /// Every problem that would make the flow fail at run or send time.
-    pub fn validate(&self) -> Result<(), Vec<FlowError>> {
+    pub fn validate(&self, origin: FlowOrigin) -> Result<(), Vec<FlowError>> {
         let mut errors = Vec::new();
         if let Some(start) = self.start
             && !self.nodes.contains_key(&start)
         {
             errors.push(FlowError::MissingStart(start));
         }
+        // Only the initial chain can act on the triggering comment.
+        let mut prefix = BTreeSet::new();
+        if origin == FlowOrigin::Comment {
+            let mut current = self.start;
+            while let Some(id) = current {
+                match self.nodes.get(&id) {
+                    Some(Node::LikeComment { next } | Node::PublicReply { next, .. })
+                        if prefix.insert(id) =>
+                    {
+                        current = *next
+                    }
+                    _ => break,
+                }
+            }
+        }
+        // A back edge from a message would run a prefix action again.
+        for node in self.nodes.values() {
+            if let Node::SendMessage(message) = node
+                && let Some(next) = message.next
+            {
+                prefix.remove(&next);
+            }
+        }
+
         let mut button_ids = BTreeSet::new();
         for (id, node) in &self.nodes {
             for to in node.edges().into_iter().flatten() {
                 if !self.nodes.contains_key(&to) {
                     errors.push(FlowError::DanglingEdge { from: *id, to });
                 }
+            }
+            if matches!(node, Node::LikeComment { .. } | Node::PublicReply { .. })
+                && !prefix.contains(id)
+            {
+                errors.push(FlowError::MisplacedCommentAction(*id));
             }
             match node {
                 Node::LikeComment { .. } => {}
@@ -211,6 +249,50 @@ mod tests {
     }
 
     #[test]
+    fn comment_actions_only_belong_before_the_first_message_of_a_comment_run() {
+        let mut flow = Flow {
+            start: Some(id(1)),
+            nodes: BTreeMap::from([
+                (id(1), Node::LikeComment { next: Some(id(2)) }),
+                (
+                    id(2),
+                    Node::PublicReply {
+                        variants: vec!["Sent".into()],
+                        next: Some(id(3)),
+                    },
+                ),
+                (
+                    id(3),
+                    Node::SendMessage(SendMessage {
+                        text: "Hi".into(),
+                        buttons: vec![],
+                        next: None,
+                    }),
+                ),
+            ]),
+        };
+        assert_eq!(flow.validate(FlowOrigin::Comment), Ok(()));
+        let misplaced = |n| FlowError::MisplacedCommentAction(id(n));
+        assert_eq!(
+            flow.validate(FlowOrigin::Other),
+            Err(vec![misplaced(1), misplaced(2)])
+        );
+        flow.start = Some(id(2));
+        assert_eq!(flow.validate(FlowOrigin::Comment), Err(vec![misplaced(1)]));
+        let Node::SendMessage(message) = flow.nodes.get_mut(&id(3)).unwrap() else {
+            unreachable!()
+        };
+        message.next = Some(id(1));
+        flow.start = Some(id(3));
+        assert_eq!(
+            flow.validate(FlowOrigin::Comment),
+            Err(vec![misplaced(1), misplaced(2)])
+        );
+        flow.start = Some(id(1));
+        assert_eq!(flow.validate(FlowOrigin::Comment), Err(vec![misplaced(1)]));
+    }
+
+    #[test]
     fn round_trips_through_json() {
         let json = json!({
             "start": id(1),
@@ -225,7 +307,7 @@ mod tests {
         });
         let flow: Flow = serde_json::from_value(json.clone()).unwrap();
         assert_eq!(serde_json::to_value(&flow).unwrap(), json);
-        assert_eq!(flow.validate(), Ok(()));
+        assert_eq!(flow.validate(crate::FlowOrigin::Comment), Ok(()));
     }
 
     #[test]
@@ -264,7 +346,7 @@ mod tests {
             ]),
         };
         assert_eq!(
-            flow.validate(),
+            flow.validate(crate::FlowOrigin::Comment),
             Err(vec![
                 FlowError::MissingStart(id(5)),
                 FlowError::DanglingEdge {

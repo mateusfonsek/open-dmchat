@@ -74,7 +74,7 @@ mod tests {
         );
         let flow = render(&template, &template.default_toggles(), &answers).unwrap();
         assert_eq!(flow.nodes.len(), 1);
-        assert_eq!(flow.validate(), Ok(()));
+        assert_eq!(flow.validate(crate::FlowOrigin::Comment), Ok(()));
         // Toggles are all off by default; the default answers use the link only.
         assert!(template.default_toggles().values().all(|on| !on));
         assert!(render(&template, &Toggles::new(), &answers).is_ok());

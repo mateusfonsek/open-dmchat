@@ -108,6 +108,8 @@ pub enum Input {
 }
 
 /// Work for the caller, committed together with the new state.
+/// LikeComment and PublicReply only apply at the start of a comment-started
+/// run, before its first message. A resumed run cannot emit them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Effect {
     LikeComment {

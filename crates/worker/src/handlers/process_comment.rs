@@ -18,7 +18,7 @@ use dmchat_db::{
     inbound::{self, CommentEvent},
     run::{self, NewOutbound, NewRun},
 };
-use dmchat_flow_engine::{ContactSnapshot, Effect, Flow, Input, RunState, step};
+use dmchat_flow_engine::{ContactSnapshot, Effect, Flow, FlowOrigin, Input, RunState, step};
 use dmchat_jobs::{Job, NewJob, kind};
 use serde_json::json;
 use sqlx::PgConnection;
@@ -135,7 +135,11 @@ async fn start_run(
     };
     let outcome = serde_json::from_value::<Flow>(flow)
         .context("stored flow version is not a valid flow")
-        .and_then(|flow| Ok(step(&flow, &RunState::new(), &snapshot, Input::Start)?));
+        .and_then(|flow| {
+            flow.validate(FlowOrigin::Comment)
+                .map_err(|errors| anyhow::anyhow!("invalid comment flow: {errors:?}"))?;
+            Ok(step(&flow, &RunState::new(), &snapshot, Input::Start)?)
+        });
     let step = match outcome {
         Ok(step) => step,
         Err(error) => {

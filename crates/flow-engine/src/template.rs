@@ -840,7 +840,7 @@ mod tests {
         assert_eq!(next_of(&flow, A), Some(id(B)));
         assert_eq!(next_of(&flow, B), Some(id(C)));
         assert_eq!(text_of(&flow, A), "Hi!");
-        assert_eq!(flow.validate(), Ok(()));
+        assert_eq!(flow.validate(crate::FlowOrigin::Comment), Ok(()));
     }
 
     #[test]
