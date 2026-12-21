@@ -7,7 +7,8 @@
 //!
 //! Routing safety (ADR-0003, ADR-0012): a paused contact or one over the
 //! runs-per-hour guard starts nothing (the comment records why); a new run
-//! cancels the contact's active run (`superseded`) before it is inserted; a
+//! cancels the contact's active run and withdraws the pending messages of
+//! earlier runs (`superseded`) before it is inserted; a
 //! run whose first steps exceed the steps guard is stopped
 //! (`max_steps_per_run`) before any of its effects.
 
@@ -145,6 +146,9 @@ async fn start_run(
     {
         tracing::debug!(%account_id, run_id = %previous, "run superseded");
     }
+    // Messages of earlier runs still queued are withdrawn too: Release 0 runs
+    // usually complete at once, while their sends wait in the outbox.
+    run::withdraw_pending(conn, account_id, comment.contact_id, "superseded", true).await?;
     let identity = contact::identity(
         conn,
         account_id,

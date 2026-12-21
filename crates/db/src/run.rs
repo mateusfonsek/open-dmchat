@@ -254,41 +254,105 @@ pub async fn count_since(
     .await
 }
 
+/// Final outbound statuses: a message in any other status may still be
+/// delivered. Keep in sync with `outbound_message_contact_unsettled_idx`.
+pub const OUTBOUND_TERMINAL: &str = "('sent', 'failed')";
+
+/// SQL predicate: `$2` (a platform message id) is one of DMChat's recorded
+/// sends for Account `$1`. The single place that answers "was this message
+/// sent by DMChat?".
+const OUR_SEND: &str = "EXISTS (SELECT 1 FROM outbound_message
+                                 WHERE account_id = $1 AND platform_message_id = $2)";
+
 /// Whether `platform_message_id` is one of DMChat's recorded sends.
 pub async fn is_our_send(
     conn: &mut PgConnection,
     account_id: Uuid,
     platform_message_id: &str,
 ) -> sqlx::Result<bool> {
-    sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM outbound_message
-                         WHERE account_id = $1 AND platform_message_id = $2)",
-    )
-    .bind(account_id)
-    .bind(platform_message_id)
-    .fetch_one(conn)
-    .await
+    sqlx::query_scalar(&format!("SELECT {OUR_SEND}"))
+        .bind(account_id)
+        .bind(platform_message_id)
+        .fetch_one(conn)
+        .await
 }
 
-/// Whether the contact has direct messages (private replies included) not
-/// yet recorded as sent or failed: one of them may be on its way, and its
-/// echo may arrive before its platform message id is recorded. Comment
-/// actions (like, public reply) produce no echo and are ignored.
-pub async fn has_unsettled_outbound(
+/// What an echo is, as far as the outbox can tell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EchoMatch {
+    /// One of DMChat's recorded sends.
+    Ours,
+    /// Not matched yet, but the contact has a direct message that may be on
+    /// its way (see [`classify_echo`]): decide later.
+    Unsettled,
+    /// Matches none of DMChat's sends.
+    Unknown,
+}
+
+/// Classifies the echo `platform_message_id` sent to `contact_id`.
+///
+/// One statement, so one snapshot: a send that commits while this runs is
+/// seen either as unsettled or as matched, never as neither (two separate
+/// queries could miss it in between and misread our own echo as a human
+/// reply).
+///
+/// Unsettled means the contact has a direct message (private replies
+/// included; comment actions produce no echo) that is not final yet, or that
+/// was recorded as sent after `sent_since` without a platform message id, so
+/// its echo cannot be matched.
+pub async fn classify_echo(
     conn: &mut PgConnection,
     account_id: Uuid,
     contact_id: Uuid,
-) -> sqlx::Result<bool> {
-    sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM outbound_message
-                         WHERE account_id = $1 AND contact_id = $2
+    platform_message_id: &str,
+    sent_since: DateTime<Utc>,
+) -> sqlx::Result<EchoMatch> {
+    let (ours, unsettled): (bool, bool) = sqlx::query_as(&format!(
+        "SELECT {OUR_SEND},
+                EXISTS (SELECT 1 FROM outbound_message
+                         WHERE account_id = $1 AND contact_id = $3
                            AND kind IN ('private_reply', 'message')
-                           AND status NOT IN ('sent', 'failed'))",
+                           AND (status NOT IN {OUTBOUND_TERMINAL}
+                                OR (status = 'sent' AND platform_message_id IS NULL
+                                    AND sent_at >= $4)))"
+    ))
+    .bind(account_id)
+    .bind(platform_message_id)
+    .bind(contact_id)
+    .bind(sent_since)
+    .fetch_one(conn)
+    .await?;
+    Ok(match (ours, unsettled) {
+        (true, _) => EchoMatch::Ours,
+        (false, true) => EchoMatch::Unsettled,
+        (false, false) => EchoMatch::Unknown,
+    })
+}
+
+/// Withdraws the contact's outbound messages that are still pending, so they
+/// are never delivered: they become `failed` with `error_reason = reason`
+/// (`human_reply`, `superseded`). With `runs_only`, only messages of runs are
+/// withdrawn. A message whose send is in flight holds its row lock; this
+/// waits for it and then leaves it as the send recorded it.
+pub async fn withdraw_pending(
+    conn: &mut PgConnection,
+    account_id: Uuid,
+    contact_id: Uuid,
+    reason: &str,
+    runs_only: bool,
+) -> sqlx::Result<u64> {
+    let result = sqlx::query(
+        "UPDATE outbound_message SET status = 'failed', error_reason = $3
+          WHERE account_id = $1 AND contact_id = $2 AND status = 'pending'
+            AND (NOT $4 OR run_id IS NOT NULL)",
     )
     .bind(account_id)
     .bind(contact_id)
-    .fetch_one(conn)
-    .await
+    .bind(reason)
+    .bind(runs_only)
+    .execute(conn)
+    .await?;
+    Ok(result.rows_affected())
 }
 
 /// Stops a run that was just computed but whose effects are not applied

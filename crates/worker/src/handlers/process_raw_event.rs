@@ -218,7 +218,6 @@ async fn record_echo(
             channel_account_id: route.channel_account_id,
             contact_id,
             mid: &echo.mid,
-            text: echo.text.as_deref(),
         },
         now,
     )

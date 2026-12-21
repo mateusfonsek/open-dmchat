@@ -7,6 +7,7 @@ use dmchat_channel_instagram::graph::{GraphMethod, GraphRequest};
 use dmchat_test_support::{
     TestApp,
     fixtures::{self, Comment},
+    graph_error,
 };
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -96,6 +97,38 @@ async fn echo(app: &TestApp, mid: &str) {
     )
     .await;
     app.drain_jobs().await;
+}
+
+/// Scripts the next private replies and messages to succeed with these ids.
+fn script_sends(app: &TestApp, mids: &[&str]) {
+    for mid in mids {
+        app.graph.respond(
+            GraphMethod::Post,
+            &format!("/{IG}/messages"),
+            json!({"recipient_id": fixtures::CONTACT_ID, "message_id": mid}),
+        );
+    }
+}
+
+/// Scripts the next `n` sends to fail with a temporary (throttling) error.
+fn throttle_sends(app: &TestApp, n: usize) {
+    for _ in 0..n {
+        app.graph.fail(
+            GraphMethod::Post,
+            &format!("/{IG}/messages"),
+            graph_error(4, None),
+        );
+    }
+}
+
+/// Outbound messages: `(comment_id, status, error_reason)`.
+async fn outbox(app: &TestApp, owner: &Owner) -> Vec<(Option<String>, String, Option<String>)> {
+    query(
+        app,
+        owner,
+        "SELECT comment_id, status, error_reason FROM outbound_message ORDER BY created_at, comment_id",
+    )
+    .await
 }
 
 fn sends(app: &TestApp) -> Vec<GraphRequest> {
@@ -599,6 +632,7 @@ async fn a_contacts_events_are_handled_in_arrival_order(pool: PgPool) {
     let app = TestApp::new(pool).await;
     let owner = owner(&app, "portfolio", IG).await;
     live_automation(&app, &owner, json!({}), "Here").await;
+    script_sends(&app, &["mid.1", "mid.2"]);
 
     // Comment, then human reply: the comment is answered, then the pause.
     deliver(
@@ -697,4 +731,178 @@ async fn a_busy_contact_does_not_hold_back_other_contacts(pool: PgPool) {
     app.advance(Duration::seconds(1));
     app.drain_jobs().await;
     assert_eq!(sends(&app).len(), 2);
+}
+
+#[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
+async fn a_human_reply_withdraws_the_contacts_queued_messages(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let owner = owner(&app, "portfolio", IG).await;
+    live_automation(&app, &owner, json!({}), "Here").await;
+    // The private reply is throttled: retried at +10 s, +30 s, +70 s.
+    throttle_sends(&app, 3);
+    comment(&app, Comment::new("18000000000000001", "link")).await;
+
+    // The owner replies by hand. The echo waits out the grace (the private
+    // reply might have been on its way), then counts as a human reply.
+    echo(&app, "mid.human").await;
+    for _ in 0..4 {
+        app.advance(Duration::seconds(10));
+        app.drain_jobs().await;
+    }
+    assert!(paused_until(&app, &owner).await.is_some());
+    assert_eq!(
+        outbox(&app, &owner).await,
+        [(
+            Some("18000000000000001".into()),
+            "failed".into(),
+            Some("human_reply".into())
+        )]
+    );
+
+    // The retry that comes later sends nothing.
+    let attempts = sends(&app).len();
+    app.advance(Duration::minutes(5));
+    app.drain_jobs().await;
+    assert_eq!(sends(&app).len(), attempts);
+}
+
+#[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
+async fn a_new_run_withdraws_the_queued_messages_of_earlier_runs(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let owner = owner(&app, "portfolio", IG).await;
+    live_automation(&app, &owner, json!({}), "Here").await;
+    throttle_sends(&app, 1);
+    comment(&app, Comment::new("18000000000000001", "link")).await;
+
+    // Before the retry, the contact comments again: only the newer run speaks.
+    comment(&app, Comment::new("18000000000000002", "link")).await;
+    app.advance(Duration::minutes(5));
+    app.drain_jobs().await;
+
+    let recipients: Vec<Value> = sends(&app)
+        .into_iter()
+        .map(|r| r.body.unwrap()["recipient"].clone())
+        .collect();
+    assert_eq!(
+        recipients,
+        [
+            json!({"comment_id": "18000000000000001"}),
+            json!({"comment_id": "18000000000000002"})
+        ],
+        "one throttled attempt, then the newer run's reply"
+    );
+    assert_eq!(
+        outbox(&app, &owner).await,
+        [
+            (
+                Some("18000000000000001".into()),
+                "failed".into(),
+                Some("superseded".into())
+            ),
+            (Some("18000000000000002".into()), "sent".into(), None),
+        ]
+    );
+}
+
+#[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
+async fn a_send_recorded_without_a_message_id_keeps_its_echo_undecided(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let owner = owner(&app, "portfolio", IG).await;
+    live_automation(&app, &owner, json!({}), "Here").await;
+    // Meta answers the private reply without a message id.
+    app.graph.respond(
+        GraphMethod::Post,
+        &format!("/{IG}/messages"),
+        json!({"recipient_id": fixtures::CONTACT_ID}),
+    );
+    comment(&app, Comment::new("18000000000000001", "link")).await;
+    assert_eq!(sends(&app).len(), 1);
+
+    // Its echo cannot be matched: it is not taken for a human reply at once.
+    echo(&app, "mid.unrecorded").await;
+    assert_eq!(paused_until(&app, &owner).await, None);
+    let pending: Vec<(String,)> = query(&app, &owner, "SELECT status FROM message_event").await;
+    assert_eq!(pending, [("pending".into(),)]);
+
+    // After the grace it is decided like any unmatched echo.
+    app.advance(Duration::seconds(31));
+    app.drain_jobs().await;
+    assert!(paused_until(&app, &owner).await.is_some());
+}
+
+#[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
+async fn echo_text_is_never_stored(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let owner = owner(&app, "portfolio", IG).await;
+    deliver(
+        &app,
+        &fixtures::echo(IG, fixtures::CONTACT_ID, "mid.human", "a private note"),
+    )
+    .await;
+    app.drain_jobs().await;
+    let columns: Vec<(String,)> = query(
+        &app,
+        &owner,
+        "SELECT column_name::text FROM information_schema.columns
+          WHERE table_name = 'message_event' ORDER BY column_name",
+    )
+    .await;
+    assert!(columns.iter().all(|(c,)| c != "text"), "{columns:?}");
+    let rows: Vec<(String,)> = query(
+        &app,
+        &owner,
+        "SELECT row_to_json(m)::text FROM message_event m",
+    )
+    .await;
+    assert_eq!(rows.len(), 1);
+    assert!(!rows[0].0.contains("private note"), "{}", rows[0].0);
+}
+
+#[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
+async fn an_echo_racing_its_send_is_never_unknown(pool: PgPool) {
+    use dmchat_db::run::{EchoMatch, classify_echo};
+    let app = TestApp::new(pool).await;
+    let owner = owner(&app, "portfolio", IG).await;
+    live_automation(&app, &owner, json!({}), "Here").await;
+    throttle_sends(&app, 1);
+    comment(&app, Comment::new("18000000000000001", "link")).await;
+    let contact = contact_id(&app, &owner).await;
+    let since = app.clock_now() - Duration::seconds(30);
+    let classify = || async {
+        let mut tx = dmchat_db::account::begin(&app.pool, owner.account)
+            .await
+            .unwrap();
+        let matched = classify_echo(&mut tx, owner.account, contact, "mid.race", since)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        matched
+    };
+    assert_eq!(classify().await, EchoMatch::Unsettled);
+
+    // The send job records the send but has not committed yet.
+    let mut send = dmchat_db::account::begin(&app.pool, owner.account)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE outbound_message SET status = 'sent', platform_message_id = 'mid.race', sent_at = now()")
+        .execute(&mut *send)
+        .await
+        .unwrap();
+    assert_eq!(classify().await, EchoMatch::Unsettled);
+    send.commit().await.unwrap();
+    assert_eq!(classify().await, EchoMatch::Ours);
+    assert_eq!(
+        classify_echo(
+            &mut dmchat_db::account::begin(&app.pool, owner.account)
+                .await
+                .unwrap(),
+            owner.account,
+            contact,
+            "mid.other",
+            since
+        )
+        .await
+        .unwrap(),
+        EchoMatch::Unknown
+    );
 }

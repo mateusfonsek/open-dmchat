@@ -1119,7 +1119,29 @@ async fn two_workers_on_reverse_order_batches_neither_deadlock_nor_reorder(pool:
         .flat_map(|r| ["a", "b", "c", "d"].map(|p| format!("{p}{r}")))
         .collect();
     assert_eq!(ids, expected);
-    assert_eq!(sends(&app, IG).len(), 20);
+    // Every comment got its run; a reply still queued when the same contact's
+    // next run started was withdrawn (superseded, ADR-0003), and each
+    // contact's last comment was answered.
+    let mut tx = dmchat_db::account::begin(&app.pool, owner.account)
+        .await
+        .unwrap();
+    let outbox: Vec<(String, String, Option<String>)> = sqlx::query_as(
+        "SELECT comment_id, status, error_reason FROM outbound_message ORDER BY comment_id",
+    )
+    .fetch_all(&mut *tx)
+    .await
+    .unwrap();
+    assert_eq!(outbox.len(), 20);
+    for (comment, status, reason) in &outbox {
+        let last = comment == "c4" || comment == "d4";
+        match (status.as_str(), reason.as_deref()) {
+            ("sent", None) => {}
+            ("failed", Some("superseded")) if !last => {}
+            other => panic!("{comment}: {other:?}"),
+        }
+    }
+    let sent = outbox.iter().filter(|(_, s, _)| s == "sent").count();
+    assert_eq!(sends(&app, IG).len(), sent);
 }
 
 #[sqlx::test(migrator = "dmchat_db::MIGRATOR")]

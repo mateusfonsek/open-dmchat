@@ -116,7 +116,6 @@ pub struct NewEcho<'a> {
     pub channel_account_id: Uuid,
     pub contact_id: Uuid,
     pub mid: &'a str,
-    pub text: Option<&'a str>,
 }
 
 /// Records an echo of a message the account sent. Returns `None` when the
@@ -129,8 +128,8 @@ pub async fn insert_echo(
 ) -> sqlx::Result<Option<Uuid>> {
     sqlx::query_scalar(
         "INSERT INTO message_event (id, account_id, channel_account_id, contact_id, kind, mid,
-                                    text, received_at)
-         VALUES ($1, $2, $3, $4, 'echo', $5, $6, $7)
+                                    received_at)
+         VALUES ($1, $2, $3, $4, 'echo', $5, $6)
          ON CONFLICT (account_id, mid) DO NOTHING
          RETURNING id",
     )
@@ -139,7 +138,6 @@ pub async fn insert_echo(
     .bind(echo.channel_account_id)
     .bind(echo.contact_id)
     .bind(echo.mid)
-    .bind(echo.text)
     .bind(now)
     .fetch_optional(conn)
     .await

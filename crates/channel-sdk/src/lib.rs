@@ -69,5 +69,5 @@ pub struct MessageEchoed {
     pub mid: String,
     /// The contact's platform id (the recipient of the message).
     pub to_id: String,
-    pub text: Option<String>,
+    // No text: Release 0 has no inbox, so the owner's messages are not kept.
 }

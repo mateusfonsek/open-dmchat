@@ -105,10 +105,6 @@ fn echo(index: usize, item: &Value) -> Result<ChannelEvent, EventParseError> {
         mid: id_of(message.get("mid")).ok_or(missing("message.mid"))?,
         to_id: id_of(item.get("recipient").and_then(|r| r.get("id")))
             .ok_or(missing("recipient.id"))?,
-        text: message
-            .get("text")
-            .and_then(Value::as_str)
-            .map(str::to_owned),
     }))
 }
 
@@ -234,12 +230,10 @@ mod tests {
                 Ok(ChannelEvent::MessageEchoed(MessageEchoed {
                     mid: "e1".into(),
                     to_id: "u1".into(),
-                    text: Some("hi".into()),
                 })),
                 Ok(ChannelEvent::MessageEchoed(MessageEchoed {
                     mid: "e2".into(),
                     to_id: "u1".into(),
-                    text: None,
                 })),
                 Err(EventParseError::MalformedMessaging(4, "recipient.id")),
             ]

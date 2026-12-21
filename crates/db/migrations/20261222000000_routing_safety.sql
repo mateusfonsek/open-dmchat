@@ -18,6 +18,7 @@ ALTER TABLE comment_event
 
 -- Inbound messaging events, deduplicated on the platform message id
 -- (ADR-0009). Release 0 records echoes: messages the Instagram account sent.
+-- Message text is not stored: routing needs only the id and the recipient.
 CREATE TABLE message_event (
     id                  uuid PRIMARY KEY,
     account_id          uuid NOT NULL,
@@ -25,7 +26,6 @@ CREATE TABLE message_event (
     contact_id          uuid NOT NULL,
     kind                text NOT NULL CHECK (kind IN ('echo')),
     mid                 text NOT NULL,
-    text                text,
     status              text NOT NULL DEFAULT 'pending'
                         CHECK (status IN ('pending', 'recorded', 'human_reply')),
     received_at         timestamptz NOT NULL,
@@ -44,6 +44,7 @@ CREATE POLICY message_event_scope ON message_event
 CREATE INDEX outbound_message_platform_idx ON outbound_message (account_id, platform_message_id)
     WHERE platform_message_id IS NOT NULL;
 -- Unsettled sends of a contact (an echo may arrive before its send is recorded).
+-- Partial index predicate mirrors run::OUTBOUND_TERMINAL.
 CREATE INDEX outbound_message_contact_unsettled_idx ON outbound_message (account_id, contact_id)
     WHERE status NOT IN ('sent', 'failed');
 -- Runs per contact per hour (loop guard).
