@@ -293,7 +293,8 @@ export const messages = {
 		errors: {
 			required: "Obrigatório.",
 			invalid: "Inválido.",
-			keyword_conflict: "Remova a palavra que também aparece em Palavras-chave.",
+			keyword_conflict:
+				"Remova a palavra que também aparece em Palavras-chave.",
 			too_long_chars: "Muito longo: no máximo {limit} caracteres.",
 			too_long_bytes: "Muito longo: no máximo {limit} bytes.",
 			too_few: "Adicione pelo menos {limit}.",

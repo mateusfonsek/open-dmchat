@@ -57,7 +57,7 @@ it("requires a post for the specific scope and at least one keyword", () => {
 		"media_id:required",
 		"keywords:required",
 	]);
-	expect(codes({ keywords: ["!!"] })).toEqual(["keywords:required"]);
+	expect(codes({ keywords: ["!!"] })).toEqual(["keywords[0].null:invalid"]);
 	expect(codes({ keywords: ["🔥"] })).toEqual([]);
 });
 
@@ -190,4 +190,41 @@ it("validates the follow request only while ask to follow is on", () => {
 	expect(
 		fields({ ask_to_follow: true }).filter((f) => f.startsWith("ask")),
 	).toEqual(["ask_to_follow:requires"]);
+});
+
+it("rejects malformed links before URL parsing repairs them", () => {
+	for (const url of [
+		"https:example.com",
+		"https:///example.com",
+		"https://example.com/a b",
+		"https://exa\nmple.com",
+		"https:\\example.com",
+		"javascript:alert(1)",
+	])
+		expect(isHttpsUrl(url)).toBe(false);
+	expect(isHttpsUrl("HTTPS://café.example.com/a%20b")).toBe(true);
+});
+
+it("validates each keyword and compares exclusions by the matching rules", () => {
+	for (const [positive, excluded] of [
+		["link", "LÍNK!"],
+		["send link", "Send,\nlink"],
+		["❤️", "❤"],
+	]) {
+		expect(
+			validate({
+				...valid,
+				keywords: [positive],
+				exclude_keywords: ["no", excluded],
+			}),
+		).toMatchObject([
+			{ field: "exclude_keywords", index: 1, code: "keyword_conflict" },
+		]);
+	}
+	expect(
+		validate({ ...valid, keywords: ["x", "!!"], exclude_keywords: ["\u200b"] }),
+	).toMatchObject([
+		{ field: "keywords", index: 1, code: "invalid" },
+		{ field: "exclude_keywords", index: 0, code: "invalid" },
+	]);
 });

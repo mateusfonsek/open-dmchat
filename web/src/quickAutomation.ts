@@ -80,7 +80,8 @@ export function parseKeywords(input: string): string[] {
 }
 
 export function isHttpsUrl(value: string): boolean {
-	if (value.trim() !== value) return false;
+	if (!/^https:\/\/[^/]/i.test(value) || /[\s\p{Cc}\\]/u.test(value))
+		return false;
 	try {
 		const url = new URL(value);
 		return url.protocol === "https:" && url.hostname.length > 0;
@@ -124,6 +125,21 @@ function error(
 	};
 }
 
+/** Mirror Keyword::parse, including whole-word and emoji presentation rules. */
+function keywordKey(raw: string): string | undefined {
+	const normalized = [...raw.normalize("NFD").replace(/\p{M}/gu, "")]
+		.map((c) => c.toLowerCase())
+		.join("");
+	const words = normalized.match(/[\p{L}\p{N}]+/gu);
+	if (words) return words.join(" ");
+	// Strip the presentation selector, whitespace and ASCII punctuation.
+	const symbols = raw.replace(
+		/\uFE0F|[\s\x21-\x2f\x3a-\x40\x5b-\x60\x7b-\x7e]/gu,
+		"",
+	);
+	return /\p{S}/u.test(symbols) ? symbols : undefined;
+}
+
 /**
  * Checks the form against Instagram's limits before it is sent. The server
  * applies the same rules and answers with errors of the same shape.
@@ -133,10 +149,21 @@ export function validate(
 	toggles: Record<string, boolean> = {},
 ): FieldError[] {
 	const errors: FieldError[] = [];
-	if (answers.post_scope === "specific" && !answers.media_id)
+	if (answers.post_scope === "specific" && !answers.media_id?.trim())
 		errors.push(error("media_id", "required"));
-	if (!answers.keywords.some((k) => /[\p{L}\p{N}\p{So}]/u.test(k)))
-		errors.push(error("keywords", "required"));
+	if (!answers.keywords.length) errors.push(error("keywords", "required"));
+	const included = new Set<string>();
+	answers.keywords.forEach((raw, index) => {
+		const key = keywordKey(raw);
+		if (key) included.add(key);
+		else errors.push(error("keywords", "invalid", { index }));
+	});
+	answers.exclude_keywords?.forEach((raw, index) => {
+		const key = keywordKey(raw);
+		if (!key) errors.push(error("exclude_keywords", "invalid", { index }));
+		else if (included.has(key))
+			errors.push(error("exclude_keywords", "keyword_conflict", { index }));
+	});
 	if (toggles.public_reply) {
 		const variants = answers.public_reply_variants ?? [];
 		if (!variants.length)
