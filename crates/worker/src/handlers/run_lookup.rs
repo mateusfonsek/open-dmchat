@@ -42,7 +42,7 @@ use serde::Deserialize;
 use sqlx::PgConnection;
 use uuid::Uuid;
 
-use super::{execution, routing, send_outbound::throttle_delay};
+use super::{execution, routing, send_outbound::cool_down};
 use crate::{Outcome, WorkerContext};
 
 /// The Business connection's token was refused (or already was).
@@ -200,19 +200,17 @@ pub async fn complete(
             http_status,
             code,
             subcode,
+            usage,
             ..
         }) => match send::rejection(http_status, code, subcode) {
             Rejection::Throttled => {
-                // The same cooldown a throttled send applies: this Instagram
-                // account, and every account for an app-wide limit.
-                let now = ctx.clock.now();
-                let delay = throttle_delay(job.attempts + 1);
-                let resume_at = now + delay;
-                account::slow_sends(conn, account_id, resume_at, resume_at + delay).await?;
-                if code == 4 {
-                    account::slow_app(conn, resume_at).await?;
+                let resume_at =
+                    cool_down(ctx, conn, account_id, code, usage, job.attempts + 1, None).await?;
+                let reason = "Instagram rate limit reached";
+                if job.attempts + 1 < job.max_attempts {
+                    return Ok(Outcome::RetryAt(reason, resume_at));
                 }
-                Answer::Retry("Instagram rate limit reached")
+                Answer::Fail(reason)
             }
             Rejection::Temporary => Answer::Retry("Instagram temporarily unavailable"),
             Rejection::BrokenConnection => Answer::Fail(ACCESS_LOST),

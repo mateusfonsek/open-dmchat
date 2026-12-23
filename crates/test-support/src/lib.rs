@@ -23,7 +23,7 @@ mod graph;
 
 pub use app::{SeededAccount, TestApp, TestResponse};
 pub use clock::FakeClock;
-pub use graph::{FakeGraph, Hold, graph_error};
+pub use graph::{FakeGraph, Hold, graph_error, throttled};
 
 /// `META_APP_SECRET` of the test app; webhooks are signed with it.
 pub const APP_SECRET: &str = "test-app-secret";

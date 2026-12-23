@@ -5,7 +5,7 @@
 use anyhow::{Context, Result};
 use chrono::{DateTime, Duration, Utc};
 use dmchat_channel_instagram::{
-    graph::GraphError,
+    graph::{GraphError, GraphUsage},
     send::{self, Recipient, Rejection},
 };
 use dmchat_content::Message;
@@ -81,10 +81,39 @@ impl std::fmt::Display for BeforeRequest {
 
 const NO_CHANNEL_ACCOUNT: &str = "Account has no channel account";
 
-/// Backoff of the `count`-th throttle of one message: 30 s doubling to 15 min.
-pub fn throttle_delay(count: i32) -> Duration {
-    let exponent = count.clamp(1, 16) - 1;
-    Duration::seconds((30_i64 << exponent).min(15 * 60))
+/// Sends and follow status lookups share the same account and app limits.
+pub(super) async fn cool_down(
+    ctx: &WorkerContext,
+    conn: &mut PgConnection,
+    account_id: Uuid,
+    code: i64,
+    usage: GraphUsage,
+    count: i32,
+    deadline: Option<DateTime<Utc>>,
+) -> Result<DateTime<Utc>> {
+    let now = ctx.clock.now();
+    let delay = match usage.regain_minutes {
+        Some(minutes) if minutes > 0 => {
+            // A lookup has an attempt limit instead of a message deadline.
+            let remaining =
+                deadline.map_or(ctx.throttle_budget, |end| (end - now).max(Duration::zero()));
+            if minutes > remaining.num_minutes() as u64 {
+                remaining
+            } else {
+                Duration::minutes(minutes as i64)
+            }
+        }
+        _ => {
+            let exponent = count.clamp(1, 16) - 1;
+            Duration::seconds((30_i64 << exponent).min(15 * 60))
+        }
+    };
+    let resume_at = deadline.map_or(now + delay, |end| (now + delay).min(end));
+    account::slow_sends(conn, account_id, resume_at, resume_at + delay).await?;
+    if code == 4 {
+        account::slow_app(conn, resume_at).await?;
+    }
+    Ok(resume_at)
 }
 
 pub async fn handle(ctx: &WorkerContext, conn: &mut PgConnection, job: &Job) -> Result<Outcome> {
@@ -177,6 +206,7 @@ pub async fn handle(ctx: &WorkerContext, conn: &mut PgConnection, job: &Job) -> 
             http_status,
             code,
             subcode,
+            usage,
             ..
         }) => {
             let rejection = send::rejection(http_status, code, subcode);
@@ -200,7 +230,7 @@ pub async fn handle(ctx: &WorkerContext, conn: &mut PgConnection, job: &Job) -> 
                 }
                 Rejection::Permanent(reason) => reason,
                 Rejection::Throttled => {
-                    return throttled(ctx, conn, account_id, &message, code, subcode, now).await;
+                    return throttled(ctx, conn, account_id, &message, code, subcode, usage).await;
                 }
                 Rejection::Temporary => "Instagram temporarily unavailable",
             };
@@ -342,8 +372,9 @@ async fn throttled(
     message: &run::Outbound,
     code: i64,
     subcode: Option<i64>,
-    now: DateTime<Utc>,
+    usage: GraphUsage,
 ) -> Result<Outcome> {
+    let now = ctx.clock.now();
     let since = message.throttled_since.unwrap_or(now);
     let deadline = since + ctx.throttle_budget;
     if now >= deadline {
@@ -359,13 +390,8 @@ async fn throttled(
         return Ok(Outcome::Done);
     }
     let count = message.throttle_count + 1;
-    let delay = throttle_delay(count);
-    let resume_at = (now + delay).min(deadline);
     run::await_throttle(conn, account_id, message.id, since, count).await?;
-    account::slow_sends(conn, account_id, resume_at, resume_at + delay).await?;
-    if code == 4 {
-        account::slow_app(conn, resume_at).await?;
-    }
+    let resume_at = cool_down(ctx, conn, account_id, code, usage, count, Some(deadline)).await?;
     Ok(Outcome::Postpone(resume_at))
 }
 

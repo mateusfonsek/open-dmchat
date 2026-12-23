@@ -77,6 +77,48 @@ impl GraphRequest {
     }
 }
 
+/// Numeric usage data only. Business IDs from the header must never reach logs.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct GraphUsage {
+    pub regain_minutes: Option<u64>,
+    pub app: Option<AppUsage>,
+}
+
+/// X-App-Usage reports percentages, not a retry time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub struct AppUsage {
+    pub call_count: u64,
+    pub total_cputime: u64,
+    pub total_time: u64,
+}
+
+impl GraphUsage {
+    fn from_headers(headers: &reqwest::header::HeaderMap) -> Self {
+        // Each business maps to an array of use cases. Wait for the longest
+        // reported limit if several windows are active.
+        let regain_minutes = headers
+            .get("x-business-use-case-usage")
+            .and_then(|h| serde_json::from_slice::<Value>(h.as_bytes()).ok())
+            .and_then(|usage| {
+                usage
+                    .as_object()?
+                    .values()
+                    .filter_map(Value::as_array)
+                    .flatten()
+                    .filter_map(|entry| entry.get("estimated_time_to_regain_access")?.as_u64())
+                    .filter(|minutes| *minutes > 0)
+                    .max()
+            });
+        let app = headers
+            .get("x-app-usage")
+            .and_then(|h| serde_json::from_slice(h.as_bytes()).ok());
+        Self {
+            regain_minutes,
+            app,
+        }
+    }
+}
+
 /// A failed Graph API call.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum GraphError {
@@ -88,6 +130,7 @@ pub enum GraphError {
         code: i64,
         subcode: Option<i64>,
         message: String,
+        usage: GraphUsage,
     },
     /// Request construction or connection setup failed before transmission.
     #[error("graph request was not sent")]
@@ -173,15 +216,17 @@ impl GraphApi for HttpGraphApi {
         }
         let response = builder.send().await.map_err(transport_error)?;
         let status = response.status();
-        let body = response.json::<Value>().await;
         if status.is_success() {
-            return body.map_err(transport_error);
+            return response.json().await.map_err(transport_error);
         }
+        let usage = GraphUsage::from_headers(response.headers());
+        let body = response.json::<Value>().await;
         match body
             .ok()
             .and_then(|body| serde_json::from_value::<ErrorEnvelope>(body).ok())
         {
             Some(ErrorEnvelope { error }) => Err(GraphError::Api {
+                usage,
                 http_status: status.as_u16(),
                 code: error.code,
                 subcode: error.error_subcode,
@@ -189,6 +234,7 @@ impl GraphApi for HttpGraphApi {
             }),
             // Gateways may return HTML or an empty body on overload.
             None if status.is_server_error() || status.as_u16() == 429 => Err(GraphError::Api {
+                usage,
                 http_status: status.as_u16(),
                 code: 0,
                 subcode: None,

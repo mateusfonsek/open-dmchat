@@ -94,7 +94,7 @@ there is no default. CI checks variable names with
 | `COOKIE_SECURE` | Optional, API | `true` | Set false only for loopback HTTP. Compose keeps the secure default. |
 | `API_BIND_ADDR` | Optional, API | `0.0.0.0:8080` | Listener address. Compose uses this default for the proxy. |
 | `INSTAGRAM_SEND_INTERVAL_MS` | Optional, worker | `5000` | Minimum milliseconds between send attempts per Instagram account. Use a positive integer and the same setting on every worker. |
-| `INSTAGRAM_THROTTLE_BUDGET_SECS` | Optional, worker | `3600` | Seconds a throttled message keeps backing off (30 s doubling up to 15 min between tries) before it fails. Meta's rate limits use rolling windows of up to an hour. |
+| `INSTAGRAM_THROTTLE_BUDGET_SECS` | Optional, worker | `3600` | Seconds a throttled message keeps backing off before it fails. Meta's rate limits use rolling windows of up to an hour. |
 | `WORKER_POLL_INTERVAL_MS` | Optional, worker | `1000` | Milliseconds to wait when the queue is empty. |
 | `RUST_LOG` | Optional, both | `info` | Tracing filter. |
 
@@ -102,11 +102,20 @@ there is no default. CI checks variable names with
 
 Postgres shares each Instagram account's send schedule across workers. The
 five-second default is a conservative starting point. Tune it with testers.
-Throttling holds that account's sends and backs the message off by 30
-seconds, doubling up to 15 minutes, until `INSTAGRAM_THROTTLE_BUDGET_SECS`
-(one hour by default) has passed; the account then sends at half speed for a
-while. App-wide throttling (Graph code 4) holds sends of every Instagram
-account. Server errors and failures to reach Meta allow five attempts in
+When Instagram throttles a send or follow status lookup, the worker pauses
+both for that Instagram account. Graph code 4 pauses every Instagram account.
+The worker retries after the longest positive `estimated_time_to_regain_access`
+in `X-Business-Use-Case-Usage` (minutes). Without a valid estimate it waits
+30 seconds, doubling up to 15 minutes. `X-App-Usage` reports percentages only.
+The affected account resumes at half speed for one more backoff interval.
+
+A message's first throttle starts its `INSTAGRAM_THROTTLE_BUDGET_SECS` clock
+(one hour by default). If the wait exceeds the remaining budget, the worker
+ends the pause and schedules a final attempt at the deadline. If Instagram
+still throttles that attempt, the message fails. Follow status lookups keep their
+five-attempt limit, with each reported wait capped at the configured budget.
+
+Server errors and failures to reach Meta allow five attempts in
 total, with waits of 10, 20, 40 and 80 seconds, subject to the account's
 interval. Sends to one contact on one Instagram account keep their order
 through every wait. A broken Business connection pauses queued sends for its

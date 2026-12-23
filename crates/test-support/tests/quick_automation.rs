@@ -6,7 +6,7 @@ use dmchat_channel_instagram::graph::{GraphMethod, GraphRequest};
 use dmchat_test_support::{
     TestApp,
     fixtures::{self, Comment},
-    graph_error,
+    graph_error, throttled,
 };
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -1673,6 +1673,7 @@ async fn throttling_backs_off_for_an_hour_before_failing(pool: PgPool) {
             GraphMethod::Post,
             &format!("/{IG}/messages"),
             dmchat_channel_instagram::graph::GraphError::Api {
+                usage: Default::default(),
                 http_status: 429,
                 code: 999,
                 subcode: Some(123),
@@ -1719,6 +1720,30 @@ async fn throttling_backs_off_for_an_hour_before_failing(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
+async fn reported_wait_stops_at_the_remaining_budget(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let owner = owner(&app, "a", IG).await;
+    live_automation(&app, &owner, json!({})).await;
+    for minutes in [40, u64::MAX, 1] {
+        app.graph.fail(
+            GraphMethod::Post,
+            &format!("/{IG}/messages"),
+            throttled(613, minutes),
+        );
+    }
+    comment(&app, IG, Comment::new("limited", "link")).await;
+    for (attempts, minutes) in [(1, 40), (2, 20)] {
+        app.advance(Duration::seconds(minutes * 60 - 1));
+        app.drain_jobs().await;
+        assert_eq!(sends(&app, IG).len(), attempts);
+        app.advance(Duration::seconds(1));
+        app.drain_jobs().await;
+        assert_eq!(sends(&app, IG).len(), attempts + 1);
+    }
+    assert_eq!(delivery(&app, &owner, "limited").await.0, "failed");
+}
+
+#[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
 async fn app_wide_throttling_holds_every_instagram_account(pool: PgPool) {
     let app = TestApp::new(pool).await;
     let a = owner(&app, "a", IG).await;
@@ -1728,12 +1753,12 @@ async fn app_wide_throttling_holds_every_instagram_account(pool: PgPool) {
     app.graph.fail(
         GraphMethod::Post,
         &format!("/{IG}/messages"),
-        graph_error(4, None),
+        throttled(4, 3),
     );
     comment(&app, IG, Comment::new("throttled", "link")).await;
     comment(&app, OTHER_IG, Comment::new("held", "link")).await;
     assert!(sends(&app, OTHER_IG).is_empty());
-    app.advance(Duration::seconds(29));
+    app.advance(Duration::seconds(179));
     app.drain_jobs().await;
     assert!(sends(&app, OTHER_IG).is_empty());
     app.advance(Duration::seconds(1));
@@ -1841,6 +1866,7 @@ async fn assert_exhausted(pool: PgPool, http_status: u16, reason: &str) {
             GraphMethod::Post,
             &format!("/{IG}/messages"),
             dmchat_channel_instagram::graph::GraphError::Api {
+                usage: Default::default(),
                 http_status,
                 code: 999,
                 subcode: Some(123),
