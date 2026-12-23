@@ -500,6 +500,12 @@ async fn activate(
         // what the owner last saw validated.
         return Err(StatusCode::CONFLICT);
     }
+    // Under the row lock a retry sees the first publisher's snapshot.
+    // Leave its version and triggers intact, even after an identical save.
+    if !found.has_unpublished_changes {
+        tx.commit().await.map_err(db_error)?;
+        return Ok(Json(Automation::from(found)).into_response());
+    }
     automation::publish(&mut tx, account_id, id, &flow, &trigger, app.clock.now())
         .await
         .map_err(db_error)?;

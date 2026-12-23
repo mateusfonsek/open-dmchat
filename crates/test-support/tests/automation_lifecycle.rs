@@ -766,3 +766,45 @@ async fn deactivating_withdraws_a_reserved_send(pool: PgPool) {
     settle(&app).await;
     assert!(sends(&app, IG).is_empty());
 }
+
+#[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
+async fn concurrent_saves_and_publishes_preserve_revision_and_lifecycle(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let owner = owner(&app, "business", IG).await;
+    let id = live_automation(&app, &owner, "old", "https://example.com").await;
+    let edit = |words| answers(words, "https://example.com/new");
+    let (one, two) = (edit("one"), edit("two"));
+    let (a, b) = tokio::join!(save(&app, &owner, &id, &one), save(&app, &owner, &id, &two));
+    let (first, last) = if a["revision"] == 2 { (a, b) } else { (b, a) };
+    assert_eq!(first["revision"], 2);
+    assert_eq!(last["revision"], 3);
+    assert_eq!(detail(&app, &owner, &id).await.json(), last);
+    let activate = |revision| try_publish(&app, &owner, &id, revision);
+    assert_eq!(activate(&first["revision"]).await.status, 409);
+    let retry = || activate(&last["revision"]);
+    let (a, b, c, d, e) = tokio::join!(retry(), retry(), retry(), retry(), retry());
+    for response in [a, b, c, d, e, retry().await] {
+        assert_eq!(response.status, 200);
+        assert_eq!(response.json()["live_version"], 2);
+    }
+    assert_eq!(activate(&first["revision"]).await.status, 409);
+
+    for action in ["deactivate", "delete"] {
+        let saved = save(&app, &owner, &id, &edit(action)).await;
+        let (published, stopped) = tokio::join!(
+            try_publish(&app, &owner, &id, &saved["revision"]),
+            lifecycle(&app, &owner, &id, action)
+        );
+        let after = detail(&app, &owner, &id).await;
+        if action == "deactivate" {
+            assert!(matches!(published.status.as_u16(), 200 | 409));
+            assert_eq!(stopped.status, 200);
+            assert_eq!(after.json()["status"], "inactive");
+            assert_eq!(lifecycle(&app, &owner, &id, "reactivate").await.status, 200);
+        } else {
+            assert!(matches!(published.status.as_u16(), 200 | 404));
+            assert_eq!(stopped.status, 204);
+            assert_eq!(after.status, 404);
+        }
+    }
+}
