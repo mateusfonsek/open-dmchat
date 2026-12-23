@@ -9,6 +9,7 @@ use dmchat_content::{ButtonAction, Message};
 use serde_json::{Value, json};
 
 use crate::graph::{GraphApi, GraphError, GraphMethod, GraphRequest};
+use crate::message_id;
 
 /// Who a message is addressed to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,6 +58,8 @@ pub fn body(recipient: Recipient<'_>, message: &Message) -> Value {
 /// Meta's answer to a successful send.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Sent {
+    /// Of a message: in [`message_id::canonical`] form, so an echo's `mid` can
+    /// be matched with it.
     pub message_id: Option<String>,
     pub recipient_id: Option<String>,
 }
@@ -112,7 +115,7 @@ pub async fn send_message(
         .await?;
     let field = |name| answer.get(name).and_then(Value::as_str).map(str::to_owned);
     Ok(Sent {
-        message_id: field("message_id"),
+        message_id: field("message_id").map(|id| message_id::canonical(&id)),
         recipient_id: field("recipient_id"),
     })
 }

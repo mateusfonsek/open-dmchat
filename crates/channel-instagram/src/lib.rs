@@ -6,10 +6,12 @@
 //!   through, and its HTTP implementation. Tests replace it with a fake.
 //! - [`send`]: messages and private replies; [`media`]: the post picker;
 //!   [`profile`]: the follow status of a contact.
+//! - [`message_id`]: one id per message across the Send API and webhooks.
 
 pub mod graph;
 pub mod login;
 pub mod media;
+pub mod message_id;
 pub mod profile;
 pub mod send;
 pub mod signature;

@@ -380,6 +380,25 @@ async fn a_human_reply_pauses_the_contact_until_the_pause_expires(pool: PgPool) 
     );
 }
 
+/// Meta names one message differently in the Send API's answer and in the
+/// echo webhook: `new_ig_dm_item:…` and `ig_dm_item:…`, encoded.
+#[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
+async fn an_echo_with_the_webhook_form_of_our_message_id_is_ours(pool: PgPool) {
+    const SENT: &str =
+        "bmV3X2lnX2RtX2l0ZAW06MTpJR01lc3NhZA2VJRDoxNzg0MDAwMDAwMDAwMDAwMTozNDAyOjEwMDAZD";
+    const ECHOED: &str =
+        "aWdfZAG1faXRlbToxOklHTWVzc2FnZAUlEOjE3ODQwMDAwMDAwMDAwMDAxOjM0MDI6MTAwMAZDZD";
+    let app = TestApp::new(pool).await;
+    let owner = owner(&app, "portfolio", IG).await;
+    live_automation(&app, &owner, json!({}), "Here").await;
+    script_sends(&app, &[SENT]);
+    comment(&app, Comment::new("18000000000000001", "link")).await;
+    assert_eq!(sends(&app).len(), 1);
+
+    echo(&app, ECHOED).await;
+    assert_eq!(paused_until(&app, &owner).await, None);
+}
+
 #[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
 async fn a_duplicated_echo_is_handled_once(pool: PgPool) {
     let app = TestApp::new(pool).await;
