@@ -83,35 +83,25 @@ const NO_CHANNEL_ACCOUNT: &str = "Account has no channel account";
 
 /// Sends and follow status lookups share the same account and app limits.
 pub(super) async fn cool_down(
-    ctx: &WorkerContext,
     conn: &mut PgConnection,
     account_id: Uuid,
     code: i64,
     usage: GraphUsage,
     count: i32,
-    deadline: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
 ) -> Result<DateTime<Utc>> {
-    let now = ctx.clock.now();
+    let exponent = count.clamp(1, 16) - 1;
+    let backoff = Duration::seconds((30_i64 << exponent).min(15 * 60));
+    // Cap the untrusted estimate before converting minutes to a duration.
     let delay = match usage.regain_minutes {
-        Some(minutes) if minutes > 0 => {
-            // A lookup has an attempt limit instead of a message deadline.
-            let remaining =
-                deadline.map_or(ctx.throttle_budget, |end| (end - now).max(Duration::zero()));
-            if minutes > remaining.num_minutes() as u64 {
-                remaining
-            } else {
-                Duration::minutes(minutes as i64)
-            }
-        }
-        _ => {
-            let exponent = count.clamp(1, 16) - 1;
-            Duration::seconds((30_i64 << exponent).min(15 * 60))
-        }
+        Some(minutes) if minutes > 0 => Duration::minutes(minutes.min(24 * 60) as i64),
+        _ => backoff,
     };
-    let resume_at = deadline.map_or(now + delay, |end| (now + delay).min(end));
+    let resume_at = now + delay;
     account::slow_sends(conn, account_id, resume_at, resume_at + delay).await?;
     if code == 4 {
-        account::slow_app(conn, resume_at).await?;
+        // The estimate belongs to the business. X-App-Usage has no retry time.
+        account::slow_app(conn, now + backoff).await?;
     }
     Ok(resume_at)
 }
@@ -363,8 +353,8 @@ async fn prepare(
 }
 
 /// Waits out Meta's rolling rate-limit windows without charging job attempts:
-/// the message backs off for up to the throttle budget, then fails. The head
-/// send stays pending, so later sends of its partition keep their order.
+/// the first throttle at or after the message deadline fails the message.
+/// Even that rejection updates the limits shared by other sends and lookups.
 async fn throttled(
     ctx: &WorkerContext,
     conn: &mut PgConnection,
@@ -375,6 +365,8 @@ async fn throttled(
     usage: GraphUsage,
 ) -> Result<Outcome> {
     let now = ctx.clock.now();
+    let count = message.throttle_count + 1;
+    let resume_at = cool_down(conn, account_id, code, usage, count, now).await?;
     let since = message.throttled_since.unwrap_or(now);
     let deadline = since + ctx.throttle_budget;
     if now >= deadline {
@@ -389,10 +381,9 @@ async fn throttled(
         .await?;
         return Ok(Outcome::Done);
     }
-    let count = message.throttle_count + 1;
     run::await_throttle(conn, account_id, message.id, since, count).await?;
-    let resume_at = cool_down(ctx, conn, account_id, code, usage, count, Some(deadline)).await?;
-    Ok(Outcome::Postpone(resume_at))
+    // The claim query still holds this job until all shared pauses expire.
+    Ok(Outcome::Postpone(resume_at.min(deadline)))
 }
 
 /// Resolves the reservation of a send attempt that ended in an error, in the

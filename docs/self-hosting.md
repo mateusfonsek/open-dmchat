@@ -103,17 +103,22 @@ there is no default. CI checks variable names with
 Postgres shares each Instagram account's send schedule across workers. The
 five-second default is a conservative starting point. Tune it with testers.
 When Instagram throttles a send or follow status lookup, the worker pauses
-both for that Instagram account. Graph code 4 pauses every Instagram account.
-The worker retries after the longest positive `estimated_time_to_regain_access`
-in `X-Business-Use-Case-Usage` (minutes). Without a valid estimate it waits
-30 seconds, doubling up to 15 minutes. `X-App-Usage` reports percentages only.
-The affected account resumes at half speed for one more backoff interval.
+both for that Instagram account. The pause lasts for the longest positive
+`estimated_time_to_regain_access` in `X-Business-Use-Case-Usage` (minutes),
+capped at 24 hours. Without a valid estimate the pause starts at 30 seconds
+and doubles up to 15 minutes. The account resumes at half speed for one more
+interval of the same length.
 
-A message's first throttle starts its `INSTAGRAM_THROTTLE_BUDGET_SECS` clock
-(one hour by default). If the wait exceeds the remaining budget, the worker
-ends the pause and schedules a final attempt at the deadline. If Instagram
-still throttles that attempt, the message fails. Follow status lookups keep their
-five-attempt limit, with each reported wait capped at the configured budget.
+Graph code 4 also pauses all Instagram accounts using the exponential
+backoff. The business estimate applies only to the affected account because
+`X-App-Usage` reports percentages without a retry time.
+
+Each message's first throttled response starts its own
+`INSTAGRAM_THROTTLE_BUDGET_SECS` clock (one hour by default). Waiting in
+line before that response costs no budget. If a shared pause extends past
+the deadline, the message gets its final attempt once the pause ends.
+Another throttle then fails the message and renews the shared pause.
+Follow status lookups keep their five-attempt limit.
 
 Server errors and failures to reach Meta allow five attempts in
 total, with waits of 10, 20, 40 and 80 seconds, subject to the account's

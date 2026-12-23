@@ -1685,8 +1685,8 @@ async fn throttling_backs_off_for_an_hour_before_failing(pool: PgPool) {
     app.advance(Duration::seconds(29));
     app.drain_jobs().await;
     assert_eq!(sends(&app, IG).len(), 1);
-    // 30 s doubling to 15 min; the last wait ends exactly at the one-hour budget.
-    for (index, delay) in [30, 60, 120, 240, 480, 900, 900, 870]
+    // The last 15-minute account pause extends 30 seconds past the budget.
+    for (index, delay) in [30, 60, 120, 240, 480, 900, 900, 900]
         .into_iter()
         .enumerate()
     {
@@ -1720,7 +1720,7 @@ async fn throttling_backs_off_for_an_hour_before_failing(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
-async fn reported_wait_stops_at_the_remaining_budget(pool: PgPool) {
+async fn reported_wait_is_capped_at_one_day_even_with_little_budget_left(pool: PgPool) {
     let app = TestApp::new(pool).await;
     let owner = owner(&app, "a", IG).await;
     live_automation(&app, &owner, json!({})).await;
@@ -1732,7 +1732,7 @@ async fn reported_wait_stops_at_the_remaining_budget(pool: PgPool) {
         );
     }
     comment(&app, IG, Comment::new("limited", "link")).await;
-    for (attempts, minutes) in [(1, 40), (2, 20)] {
+    for (attempts, minutes) in [(1, 40), (2, 24 * 60)] {
         app.advance(Duration::seconds(minutes * 60 - 1));
         app.drain_jobs().await;
         assert_eq!(sends(&app, IG).len(), attempts);
@@ -1744,7 +1744,80 @@ async fn reported_wait_stops_at_the_remaining_budget(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
-async fn app_wide_throttling_holds_every_instagram_account(pool: PgPool) {
+async fn queued_message_gets_its_own_budget_after_a_shared_pause(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let owner = owner(&app, "a", IG).await;
+    live_automation(&app, &owner, json!({})).await;
+    let path = format!("/{IG}/messages");
+    app.graph
+        .fail(GraphMethod::Post, &path, throttled(613, 180));
+    comment(&app, IG, Comment::new("first", "link")).await;
+    app.advance(Duration::minutes(1));
+    comment(
+        &app,
+        IG,
+        Comment::new("queued", "link").by("9000000000000002"),
+    )
+    .await;
+    for minutes in [59, 60, 59] {
+        app.advance(Duration::minutes(minutes));
+        app.drain_jobs().await;
+        assert_eq!(sends(&app, IG).len(), 1);
+    }
+    // The queued send is due before the first message's retry. Its first
+    // rejection starts its own budget even after nearly three hours in line.
+    app.graph.fail(GraphMethod::Post, &path, throttled(613, 1));
+    app.advance(Duration::minutes(1));
+    app.drain_jobs().await;
+    assert_eq!(sends(&app, IG).len(), 2);
+    assert_eq!(delivery(&app, &owner, "queued").await.0, "pending");
+    app.advance(Duration::minutes(1));
+    app.drain_jobs().await;
+    app.advance(Duration::seconds(10));
+    app.drain_jobs().await;
+    for id in ["first", "queued"] {
+        assert_eq!(delivery(&app, &owner, id).await.0, "sent");
+    }
+}
+
+#[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
+async fn final_throttle_pauses_the_account_and_applies_app_backoff(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let a = owner(&app, "a", IG).await;
+    let b = owner(&app, "b", OTHER_IG).await;
+    live_automation(&app, &a, json!({})).await;
+    live_automation(&app, &b, json!({})).await;
+    let path = format!("/{IG}/messages");
+    app.graph
+        .fail(GraphMethod::Post, &path, throttled(613, 60))
+        .fail(GraphMethod::Post, &path, throttled(4, 45));
+    comment(&app, IG, Comment::new("limited", "link")).await;
+    app.advance(Duration::hours(1));
+    app.drain_jobs().await;
+    assert_eq!(delivery(&app, &a, "limited").await.0, "failed");
+    comment(
+        &app,
+        IG,
+        Comment::new("next", "link").by("9000000000000002"),
+    )
+    .await;
+    comment(&app, OTHER_IG, Comment::new("other", "link")).await;
+    app.advance(Duration::seconds(59));
+    app.drain_jobs().await;
+    assert!(sends(&app, OTHER_IG).is_empty());
+    app.advance(Duration::seconds(1));
+    app.drain_jobs().await;
+    assert_eq!(delivery(&app, &b, "other").await.0, "sent");
+    app.advance(Duration::seconds(44 * 60 - 1));
+    app.drain_jobs().await;
+    assert_eq!(sends(&app, IG).len(), 2);
+    app.advance(Duration::seconds(1));
+    app.drain_jobs().await;
+    assert_eq!(delivery(&app, &a, "next").await.0, "sent");
+}
+
+#[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
+async fn business_estimate_does_not_extend_app_wide_backoff(pool: PgPool) {
     let app = TestApp::new(pool).await;
     let a = owner(&app, "a", IG).await;
     let b = owner(&app, "b", OTHER_IG).await;
@@ -1758,13 +1831,18 @@ async fn app_wide_throttling_holds_every_instagram_account(pool: PgPool) {
     comment(&app, IG, Comment::new("throttled", "link")).await;
     comment(&app, OTHER_IG, Comment::new("held", "link")).await;
     assert!(sends(&app, OTHER_IG).is_empty());
-    app.advance(Duration::seconds(179));
+    app.advance(Duration::seconds(29));
     app.drain_jobs().await;
     assert!(sends(&app, OTHER_IG).is_empty());
     app.advance(Duration::seconds(1));
     app.drain_jobs().await;
-    assert_eq!(sends(&app, IG).len(), 2);
     assert_eq!(sends(&app, OTHER_IG).len(), 1);
+    app.advance(Duration::seconds(149));
+    app.drain_jobs().await;
+    assert_eq!(sends(&app, IG).len(), 1);
+    app.advance(Duration::seconds(1));
+    app.drain_jobs().await;
+    assert_eq!(sends(&app, IG).len(), 2);
     assert_eq!(delivery(&app, &a, "throttled").await.0, "sent");
     assert_eq!(delivery(&app, &b, "held").await.0, "sent");
 }

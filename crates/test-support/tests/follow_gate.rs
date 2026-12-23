@@ -297,14 +297,19 @@ async fn a_consent_error_routes_to_the_request(pool: PgPool) {
 async fn lookup_retries_at_the_reported_time_even_when_job_backoff_is_longer(pool: PgPool) {
     let app = TestApp::new(pool).await;
     let (_, welcome) = gated(&app).await;
-    for _ in 0..4 {
-        fails(&app, throttled(613, 1));
+    for minutes in [90, 1, 1, 1] {
+        fails(&app, throttled(613, minutes));
     }
     follows(&app, true);
     tap(&app, "tap-1", &welcome).await;
-    // tap has already advanced ten seconds after the first lookup.
+    // The first wait exceeds the message budget. The fourth is shorter than
+    // job backoff. The tap helper has already advanced ten seconds.
     for attempt in 1..=4 {
-        app.advance(Duration::seconds(if attempt == 1 { 49 } else { 59 }));
+        app.advance(Duration::seconds(if attempt == 1 {
+            90 * 60 - 11
+        } else {
+            59
+        }));
         app.drain_jobs().await;
         assert_eq!(lookups(&app).len(), attempt);
         app.advance(Duration::seconds(1));

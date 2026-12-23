@@ -204,8 +204,15 @@ pub async fn complete(
             ..
         }) => match send::rejection(http_status, code, subcode) {
             Rejection::Throttled => {
-                let resume_at =
-                    cool_down(ctx, conn, account_id, code, usage, job.attempts + 1, None).await?;
+                let resume_at = cool_down(
+                    conn,
+                    account_id,
+                    code,
+                    usage,
+                    job.attempts + 1,
+                    ctx.clock.now(),
+                )
+                .await?;
                 let reason = "Instagram rate limit reached";
                 if job.attempts + 1 < job.max_attempts {
                     return Ok(Outcome::RetryAt(reason, resume_at));
