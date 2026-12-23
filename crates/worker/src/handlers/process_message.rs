@@ -12,6 +12,7 @@
 
 use anyhow::{Context, Result};
 use chrono::Duration;
+use dmchat_channel_instagram::message_id;
 use dmchat_core::route::{self, Decision, Event};
 use dmchat_db::{
     contact, inbound,
@@ -77,7 +78,7 @@ pub async fn handle(
         conn,
         account_id,
         message.contact_id,
-        &message.mid,
+        &message_id::canonical(&message.mid),
         message.received_at - ECHO_GRACE,
     )
     .await?;

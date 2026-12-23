@@ -7,8 +7,6 @@
 use dmchat_channel_sdk::{ButtonTapped, ChannelEvent, CommentCreated, MessageEchoed, WebhookEntry};
 use serde_json::Value;
 
-use crate::message_id::canonical;
-
 /// The `object` value of Instagram deliveries.
 pub const OBJECT: &str = "instagram";
 
@@ -114,7 +112,7 @@ fn tap(
     let missing = |what| EventParseError::MalformedMessaging(index, what);
     Ok(ChannelEvent::ButtonTapped(ButtonTapped {
         from_id: id_of(item["sender"].get("id")).ok_or(missing("sender.id"))?,
-        mid: canonical(&id_of(source.get("mid")).ok_or(missing("mid"))?),
+        mid: id_of(source.get("mid")).ok_or(missing("mid"))?,
         payload: body["payload"]
             .as_str()
             .ok_or(missing("payload"))?
@@ -126,7 +124,7 @@ fn echo(index: usize, item: &Value) -> Result<ChannelEvent, EventParseError> {
     let missing = |what| EventParseError::MalformedMessaging(index, what);
     let message = &item["message"];
     Ok(ChannelEvent::MessageEchoed(MessageEchoed {
-        mid: canonical(&id_of(message.get("mid")).ok_or(missing("message.mid"))?),
+        mid: id_of(message.get("mid")).ok_or(missing("message.mid"))?,
         to_id: id_of(item.get("recipient").and_then(|r| r.get("id")))
             .ok_or(missing("recipient.id"))?,
     }))

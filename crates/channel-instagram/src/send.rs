@@ -58,7 +58,8 @@ pub fn body(recipient: Recipient<'_>, message: &Message) -> Value {
 /// Meta's answer to a successful send.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Sent {
-    /// Of a message: comparable with a webhook's `mid` ([`message_id`]).
+    /// Of a message: in [`message_id::canonical`] form, so an echo's `mid` can
+    /// be matched with it.
     pub message_id: Option<String>,
     pub recipient_id: Option<String>,
 }

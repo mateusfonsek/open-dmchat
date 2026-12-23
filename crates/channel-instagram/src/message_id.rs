@@ -5,7 +5,8 @@
 //! `new_ig_dm_item:1:IGMessageID:<account>:<thread>:<message>` in the Send
 //! API's answer and `ig_dm_item:1:IGMessageID:…` in webhooks (measured, see
 //! `docs/research/meta-api-behaviour.md`). Compared as they are, the echo of
-//! our own send looks like a human reply.
+//! our own send looks like a human reply. Events keep the id they came with,
+//! which is what redeliveries are deduplicated on.
 
 use base64::{
     Engine,
