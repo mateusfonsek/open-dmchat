@@ -1,5 +1,14 @@
 //! The same form fixture is submitted by the web tests and through the API here.
-use dmchat_test_support::TestApp;
+use chrono::Duration;
+use dmchat_channel_instagram::graph::{
+    GraphMethod::{Get, Post},
+    GraphRequest,
+};
+use dmchat_test_support::{
+    TestApp,
+    fixtures::{self, Comment},
+    graph_error,
+};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
@@ -113,4 +122,268 @@ async fn malformed_forms_return_one_error_per_field_and_never_save(pool: PgPool)
         );
     }
     draft.assert_unsaved().await;
+}
+
+impl Draft<'_> {
+    async fn publish(&self, body: &Value) {
+        let saved = self
+            .app
+            .send_json("PUT", &self.uri, &self.cookie, body)
+            .await;
+        assert_eq!(saved.status, 200, "{}", saved.text());
+        let active = self
+            .app
+            .send_json(
+                "POST",
+                &format!("{}/activate", self.uri),
+                &self.cookie,
+                &json!({"revision":saved.json()["revision"]}),
+            )
+            .await;
+        assert_eq!(active.status, 200, "{}", active.text());
+        assert_eq!(active.json()["status"], "active");
+        assert_eq!(active.json()["answers"], body["answers"]);
+        assert_eq!(active.json()["toggles"], body["toggles"]);
+    }
+}
+
+fn post(path: String, body: Value) -> GraphRequest {
+    GraphRequest::new(Post, path, "synthetic-grant").json(body)
+}
+
+fn message(recipient: Value, text: &str, button: Value) -> GraphRequest {
+    post(
+        format!("/{IG}/messages"),
+        json!({
+            "recipient":recipient,"message":{"attachment":{"type":"template","payload":{
+                "template_type":"button","text":text,"buttons":[button]
+            }}}
+        }),
+    )
+}
+
+async fn deliver(app: &TestApp, event: Value) {
+    app.advance(Duration::seconds(5));
+    assert_eq!(app.post_webhook(&event).await.status, 200);
+    for _ in 0..3 {
+        app.drain_jobs().await;
+        app.advance(Duration::seconds(5));
+    }
+}
+
+async fn journey(app: &TestApp, mask: u8, scenario: usize, statuses: &[Option<bool>]) {
+    let contact = format!("9{mask:02}{scenario}");
+    let comment = format!("comment-{contact}");
+    let before = app.graph.calls().len();
+    let mut expected = Vec::new();
+    let mut recipient = json!({"comment_id":comment});
+    if mask & 1 != 0 {
+        expected.push(post(format!("/{IG}/likes"), recipient.clone()));
+    }
+    if mask & 2 != 0 {
+        expected.push(post(
+            format!("/{comment}/replies"),
+            json!({"message":"Sent!"}),
+        ));
+    }
+    deliver(
+        app,
+        Comment::new(&comment, "LÍNK!").by(&contact).delivery(IG),
+    )
+    .await;
+    if mask & 4 != 0 {
+        let checks = if mask & 8 != 0 { statuses } else { &[] };
+        // After three unsuccessful checks one final tap bypasses the gate.
+        for visit in 0..=checks.len() {
+            let (text, title) = if visit == 0 {
+                ("Hi!", "Send it")
+            } else {
+                ("Follow us", "Done")
+            };
+            let calls = app.graph.calls();
+            let payload = calls
+                .last()
+                .unwrap()
+                .body
+                .as_ref()
+                .unwrap()
+                .pointer("/message/attachment/payload/buttons/0/payload")
+                .and_then(Value::as_str)
+                .expect("a signed postback");
+            expected.push(message(
+                recipient,
+                text,
+                json!({"type":"postback","title":title,"payload":payload}),
+            ));
+            assert_eq!(
+                &calls[before..],
+                expected,
+                "mask {mask}, scenario {scenario}"
+            );
+            recipient = json!({"id":contact});
+            let status = checks.get(visit);
+            if let Some(follows) = status {
+                let path = format!("/{contact}");
+                match follows {
+                    Some(yes) => app.graph.respond(
+                        Get,
+                        &path,
+                        json!({"is_user_follow_business":yes,"id":contact}),
+                    ),
+                    None => app.graph.fail(Get, &path, graph_error(230, None)),
+                };
+                expected.push(
+                    GraphRequest::new(Get, path, "synthetic-grant")
+                        .query("fields", "is_user_follow_business"),
+                );
+            }
+            let tap = json!({
+                "sender":{"id":contact},"recipient":{"id":IG},
+                "postback":{"mid":format!("tap-{contact}-{visit}"),"title":title,"payload":payload}
+            });
+            let event = fixtures::delivery(vec![json!({"id": IG, "messaging": [tap]})]);
+            deliver(app, event).await;
+            if status == Some(&Some(true)) {
+                break;
+            }
+        }
+    }
+    expected.push(message(
+        recipient,
+        "Here it is",
+        json!({"type":"web_url","title":"Open","url":"https://example.com/guide"}),
+    ));
+    assert_eq!(
+        &app.graph.calls()[before..],
+        expected,
+        "mask {mask}, scenario {scenario}"
+    );
+}
+
+#[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
+async fn every_toggle_combination_and_follow_journey(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let draft = Draft::new(&app).await;
+    let scenarios: &[&[Option<bool>]] = &[
+        &[Some(true)],
+        &[Some(false), Some(true)],
+        &[Some(false); 3],
+        &[None; 3],
+    ];
+    for mask in 0..16 {
+        let body = form(mask);
+        if mask & 8 != 0 && mask & 4 == 0 {
+            draft.reject(&body, "ask_to_follow", "requires").await;
+            continue;
+        }
+        draft.publish(&body).await;
+        for (index, statuses) in scenarios.iter().enumerate() {
+            journey(&app, mask, index, statuses).await;
+        }
+    }
+}
+
+#[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
+async fn answer_boundaries_on_save_and_activation(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let draft = Draft::new(&app).await;
+    let mut maximum = form(15);
+    for (field, pointer, max) in [
+        ("welcome_text", "/answers/welcome_text", 640),
+        ("welcome_button_title", "/answers/welcome_button_title", 20),
+        ("follow_text", "/answers/follow_text", 640),
+        ("follow_button_title", "/answers/follow_button_title", 20),
+        ("link_text", "/answers/link_text", 640),
+        ("link_buttons", "/answers/link_buttons/0/title", 20),
+        (
+            "public_reply_variants",
+            "/answers/public_reply_variants/0",
+            2200,
+        ),
+    ] {
+        let limit = "📩".repeat(max);
+        *maximum.pointer_mut(pointer).unwrap() = json!(limit);
+        for (text, code) in [
+            (String::new(), "required"),
+            (" \n\t".into(), "required"),
+            (format!("{limit}é"), "too_long"),
+        ] {
+            let mut body = form(15);
+            *body.pointer_mut(pointer).unwrap() = json!(text);
+            let error = draft.reject(&body, field, code).await;
+            if code == "too_long" {
+                assert_eq!(error["limit"], max);
+                assert_eq!(error["unit"], "chars");
+            }
+            if field == "link_buttons" || field == "public_reply_variants" {
+                assert_eq!(error["index"], 0);
+            }
+            if field == "link_buttons" {
+                assert_eq!(error["part"], "title");
+            }
+        }
+    }
+    for field in ["public_reply_variants", "link_buttons"] {
+        let item = maximum["answers"][field][0].clone();
+        maximum["answers"][field] = json!(vec![item.clone(); 3]);
+        for (count, code, limit) in [(0, "too_few", 1), (4, "too_many", 3)] {
+            let mut body = form(15);
+            body["answers"][field] = json!(vec![item.clone(); count]);
+            assert_eq!(draft.reject(&body, field, code).await["limit"], limit);
+        }
+    }
+    for (field, value, code) in [
+        ("post_scope", json!(""), "invalid"),
+        ("post_scope", json!(" "), "invalid"),
+        ("post_scope", json!("next"), "invalid"),
+        ("media_id", Value::Null, "required"),
+        ("media_id", json!(""), "required"),
+        ("media_id", json!("  "), "required"),
+        ("keywords", json!([]), "required"),
+        ("keywords", json!([""]), "invalid"),
+        ("keywords", json!(["link", "  "]), "invalid"),
+        ("exclude_keywords", json!([""]), "invalid"),
+        ("exclude_keywords", json!([" "]), "invalid"),
+        ("link_text", json!("link\u{0}"), "invalid"),
+    ] {
+        let mut body = form(15);
+        body["answers"][field] = value;
+        draft.reject(&body, field, code).await;
+    }
+    let mut missing = form(15);
+    missing["answers"]
+        .as_object_mut()
+        .unwrap()
+        .remove("media_id");
+    draft.reject(&missing, "media_id", "required").await;
+    for url in [
+        "",
+        "  ",
+        "http://example.com",
+        "javascript:alert(1)",
+        "https://",
+        "https://bad host",
+        "https:example.com",
+        "https:///example.com",
+        "https://example.com/a b",
+        "https://exa\nmple.com",
+    ] {
+        let mut body = form(15);
+        body["answers"]["link_buttons"][0]["url"] = json!(url);
+        let code = if url.trim().is_empty() {
+            "required"
+        } else {
+            "invalid_url"
+        };
+        let error = draft.reject(&body, "link_buttons", code).await;
+        assert_eq!(error["index"], 0);
+        assert_eq!(error["part"], "url");
+    }
+    draft.assert_unsaved().await;
+    maximum["answers"]["link_buttons"][0]["url"] = json!("https://café.example.com/guia");
+    maximum["answers"]["link_buttons"][1]["url"] =
+        json!(format!("https://example.com/{}", "a".repeat(8192)));
+    maximum["answers"]["keywords"] = json!(vec!["link"; 4096]);
+    maximum["answers"]["exclude_keywords"] = json!(vec!["stop"; 4096]);
+    draft.publish(&maximum).await;
 }

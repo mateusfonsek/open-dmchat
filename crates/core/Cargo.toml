@@ -10,6 +10,7 @@ publish.workspace = true
 [dependencies]
 chrono.workspace = true
 serde.workspace = true
+unicode-properties.workspace = true
 unicode-normalization.workspace = true
 uuid.workspace = true
 

@@ -187,7 +187,16 @@ pub fn validate_instagram(message: &Message) -> Result<(), Vec<ContentError>> {
 
 /// An absolute `https` URL with a host, without surrounding whitespace.
 pub fn is_https_url(value: &str) -> bool {
-    if value.trim() != value {
+    // The URL parser repairs missing slashes, backslashes and whitespace.
+    // We send the original string, so require an explicit authority.
+    if !value
+        .get(..8)
+        .is_some_and(|s| s.eq_ignore_ascii_case("https://"))
+        || value[8..].starts_with('/')
+        || value
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || c == '\\')
+    {
         return false;
     }
     match url::Url::parse(value) {
@@ -211,6 +220,17 @@ mod tests {
     #[test]
     fn plain_text_is_limited_to_1000_bytes() {
         assert!(validate_instagram(&Message::text("a".repeat(1000))).is_ok());
+        assert!(validate_instagram(&Message::text("📩".repeat(250))).is_ok());
+        assert_eq!(
+            errors(&Message::text(format!("{}a", "📩".repeat(250)))),
+            [err(
+                Field::Text,
+                Violation::TooLong {
+                    max: 1000,
+                    unit: Unit::Bytes
+                }
+            )]
+        );
         // 'é' is two bytes: 501 of them are 1002 bytes but 501 characters.
         assert_eq!(
             errors(&Message::text("é".repeat(501))),

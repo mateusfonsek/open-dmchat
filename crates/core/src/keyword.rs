@@ -11,6 +11,7 @@
 //! and "❤️" are the same keyword.
 
 use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
+use unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory};
 
 /// Lowercases `text` and removes accents (combining marks after canonical
 /// decomposition): "Líñk" becomes "link".
@@ -59,7 +60,12 @@ impl Keyword {
             .chars()
             .filter(|c| !c.is_whitespace() && !c.is_ascii_punctuation())
             .collect();
-        if symbols.is_empty() {
+        // Keep joiners inside emoji sequences, but never match invisible
+        // formatting or punctuation on its own.
+        if !symbols
+            .chars()
+            .any(|c| c.general_category_group() == GeneralCategoryGroup::Symbol)
+        {
             None
         } else {
             Some(Keyword::Symbols(symbols))
@@ -141,6 +147,27 @@ mod tests {
         assert!(!hit("🔥", "💧"));
         // Different skin tones are different emoji.
         assert!(!hit("👍🏽", "👍🏻"));
+    }
+
+    #[test]
+    fn unicode_words_symbols_and_boundaries() {
+        for (key, text, expected) in [
+            ("açaí", "AC\u{327}AI\u{301}!", true),
+            ("send link", "SEND,\nLÍNK!", true),
+            ("link", "li\u{200b}nk", false),
+            ("link", "a\u{200b}link", true),
+            ("привет", "ПРИВЕТ!", true),
+            ("東京", "東京駅", false),
+            ("東京", "東京。", true),
+            ("مرحبا", "مَرْحَبًا", true),
+            ("👩‍💻", "hi👩‍💻", true),
+            ("👩‍💻", "👩💻", false),
+        ] {
+            assert_eq!(hit(key, text), expected, "{key} in {text}");
+        }
+        for empty in ["\u{200b}", "\u{200d}", "\u{feff}", "\u{301}"] {
+            assert_eq!(Keyword::parse(empty), None);
+        }
     }
 
     #[test]

@@ -408,7 +408,7 @@ impl Template {
         for (name, value) in answers {
             match self.answers.get(name) {
                 None => errors.push(AnswerError::new(name, Problem::UnknownAnswer)),
-                Some(spec) if check_shape(spec, value).is_err() => {
+                Some(spec) if check_shape(spec, value).is_err() || contains_nul(value) => {
                     errors.push(AnswerError::new(name, Problem::Invalid))
                 }
                 Some(_) => {}
@@ -570,6 +570,18 @@ fn strings(value: &Value) -> Option<Vec<String>> {
         .iter()
         .map(|v| v.as_str().map(str::to_owned))
         .collect()
+}
+
+// NUL cannot round-trip through a saved draft, including nested button fields.
+fn contains_nul(value: &Value) -> bool {
+    match value {
+        Value::String(s) => s.contains('\0'),
+        Value::Array(items) => items.iter().any(contains_nul),
+        Value::Object(fields) => fields
+            .iter()
+            .any(|(key, v)| key.contains('\0') || contains_nul(v)),
+        _ => false,
+    }
 }
 
 /// Checks that a value has the answer's shape (not its content limits).

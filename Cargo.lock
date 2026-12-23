@@ -439,6 +439,7 @@ dependencies = [
  "chrono",
  "serde",
  "unicode-normalization",
+ "unicode-properties",
  "uuid",
 ]
 
