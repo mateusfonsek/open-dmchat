@@ -47,6 +47,10 @@ Deliveries arrive while the app is unpublished.
 
 - The account's own comments and public replies arrive too: `from.id` is the
   account id, with `from.self_ig_scoped_id`.
+- **The Send API and the webhooks name the same message differently (12-23).**
+  Both ids are base64 with `Z` written as `ZA` and `=` as `ZD`. The send answer
+  decodes to `new_ig_dm_item:1:IGMessageID:…`, the echo to
+  `ig_dm_item:1:IGMessageID:…`; the rest is equal. DMChat compares that part.
 - A plain-text echo has `text` instead of `attachments`. A read event also arrives.
 - The same contact has one IGSID in comments, messages and conversations.
 
