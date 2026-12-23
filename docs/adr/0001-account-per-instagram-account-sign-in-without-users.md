@@ -22,5 +22,7 @@ are deferred.
 - When the same business signs in again **without** an Instagram account it had
   shared before, that Account becomes **disconnected**: its automations stop and
   its data is kept.
-- To verify against the real API: whether a new sign-in invalidates the previous
-  token of the same business.
+- Issuing a new token does **not** invalidate the previous one of the same
+  business (measured with dashboard tokens, see
+  `docs/research/meta-api-behaviour.md`). DMChat keeps only the latest; revoking
+  an old token is a manual step in the business portfolio.
