@@ -228,6 +228,8 @@ pub enum Problem {
     InvalidUrl,
     /// The template has no toggle with this name.
     UnknownToggle,
+    UnknownAnswer,
+    KeywordConflict,
     /// This toggle is on but needs another toggle that is off.
     Requires,
 }
@@ -370,6 +372,9 @@ impl Template {
                 TriggerError::InvalidKeyword(i) => {
                     AnswerError::new(keywords, Problem::Invalid).at(i)
                 }
+                TriggerError::KeywordConflict(i) => {
+                    AnswerError::new(exclude_keywords, Problem::KeywordConflict).at(i)
+                }
                 TriggerError::InvalidExcludeKeyword(i) => {
                     AnswerError::new(exclude_keywords, Problem::Invalid).at(i)
                 }
@@ -377,6 +382,40 @@ impl Template {
         }
         if errors.is_empty() {
             Ok(trigger)
+        } else {
+            Err(errors)
+        }
+    }
+
+    /// Check the wire types before interpreting missing values as defaults.
+    /// Disabled answers may be empty, but must still round-trip through the form.
+    pub fn validate_form(
+        &self,
+        toggles: &Map<String, Value>,
+        answers: &Answers,
+    ) -> Result<Toggles, Vec<AnswerError>> {
+        let mut errors = Vec::new();
+        let mut parsed = Toggles::new();
+        for (name, value) in toggles {
+            if !self.toggles.contains_key(name) {
+                errors.push(AnswerError::new(name, Problem::UnknownToggle));
+            } else if let Some(on) = value.as_bool() {
+                parsed.insert(name.clone(), on);
+            } else {
+                errors.push(AnswerError::new(name, Problem::Invalid));
+            }
+        }
+        for (name, value) in answers {
+            match self.answers.get(name) {
+                None => errors.push(AnswerError::new(name, Problem::UnknownAnswer)),
+                Some(spec) if check_shape(spec, value).is_err() => {
+                    errors.push(AnswerError::new(name, Problem::Invalid))
+                }
+                Some(_) => {}
+            }
+        }
+        if errors.is_empty() {
+            Ok(parsed)
         } else {
             Err(errors)
         }

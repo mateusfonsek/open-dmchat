@@ -238,6 +238,7 @@ type ErrorTexts = Record<
 	| "too_few"
 	| "too_many"
 	| "invalid_url"
+	| "keyword_conflict"
 	| "requires",
 	string
 >;
@@ -249,7 +250,7 @@ export function describe(e: FieldError, texts: ErrorTexts): string {
 			? e.unit === "bytes"
 				? "too_long_bytes"
 				: "too_long_chars"
-			: e.code === "unknown_toggle"
+			: e.code === "unknown_toggle" || e.code === "unknown_answer"
 				? "invalid"
 				: e.code;
 	return texts[key].replace("{limit}", String(e.limit ?? ""));

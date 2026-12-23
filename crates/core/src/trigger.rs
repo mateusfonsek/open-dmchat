@@ -49,6 +49,8 @@ pub enum TriggerError {
     InvalidKeyword(usize),
     /// The exclude keyword at this index has nothing to match.
     InvalidExcludeKeyword(usize),
+    /// A keyword would always be excluded.
+    KeywordConflict(usize),
     /// A specific-post scope without a media id.
     MissingMedia,
 }
@@ -65,14 +67,22 @@ impl CommentTrigger {
         if self.keywords.is_empty() {
             errors.push(TriggerError::NoKeywords);
         }
+        let mut included = std::collections::HashSet::new();
         for (index, raw) in self.keywords.iter().enumerate() {
-            if Keyword::parse(raw).is_none() {
-                errors.push(TriggerError::InvalidKeyword(index));
+            match Keyword::parse(raw) {
+                Some(keyword) => {
+                    included.insert(keyword);
+                }
+                None => errors.push(TriggerError::InvalidKeyword(index)),
             }
         }
         for (index, raw) in self.exclude_keywords.iter().enumerate() {
-            if Keyword::parse(raw).is_none() {
-                errors.push(TriggerError::InvalidExcludeKeyword(index));
+            match Keyword::parse(raw) {
+                None => errors.push(TriggerError::InvalidExcludeKeyword(index)),
+                Some(keyword) if included.contains(&keyword) => {
+                    errors.push(TriggerError::KeywordConflict(index))
+                }
+                Some(_) => {}
             }
         }
         if errors.is_empty() {
