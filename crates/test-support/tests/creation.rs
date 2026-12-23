@@ -273,7 +273,10 @@ async fn every_toggle_combination_and_follow_journey(pool: PgPool) {
     for mask in 0..16 {
         let body = form(mask);
         if mask & 8 != 0 && mask & 4 == 0 {
+            let detail = || app.with_cookie("GET", &draft.uri, &draft.cookie);
+            let before = detail().await.json();
             draft.reject(&body, "ask_to_follow", "requires").await;
+            assert_eq!(detail().await.json(), before);
             continue;
         }
         draft.publish(&body).await;

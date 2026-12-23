@@ -789,6 +789,13 @@ async fn concurrent_saves_and_publishes_preserve_revision_and_lifecycle(pool: Pg
     }
     assert_eq!(activate(&first["revision"]).await.status, 409);
 
+    let winner = last["answers"]["keywords"][0].as_str().unwrap();
+    comment(&app, IG, Comment::new("published", winner)).await;
+    assert_eq!(sends(&app, IG).len(), 1);
+    assert!(sent_text(&sends(&app, IG)[0]).contains("https://example.com/new"));
+    app.advance(Duration::minutes(1));
+    assert_eq!(retry().await.json()["live_version"], 2);
+
     for action in ["deactivate", "delete"] {
         let saved = save(&app, &owner, &id, &edit(action)).await;
         let (published, stopped) = tokio::join!(
@@ -796,11 +803,23 @@ async fn concurrent_saves_and_publishes_preserve_revision_and_lifecycle(pool: Pg
             lifecycle(&app, &owner, &id, action)
         );
         let after = detail(&app, &owner, &id).await;
+        // Both legal serial orders must leave every possible trigger silent.
+        let all = "one two deactivate delete";
+        let before = sends(&app, IG).len();
+        comment(&app, IG, Comment::new(action, all)).await;
+        assert_eq!(sends(&app, IG).len(), before);
         if action == "deactivate" {
             assert!(matches!(published.status.as_u16(), 200 | 409));
             assert_eq!(stopped.status, 200);
             assert_eq!(after.json()["status"], "inactive");
             assert_eq!(lifecycle(&app, &owner, &id, "reactivate").await.status, 200);
+            let live = if published.status == 200 {
+                action
+            } else {
+                winner
+            };
+            comment(&app, IG, Comment::new("restored", live)).await;
+            assert_eq!(sends(&app, IG).len(), before + 1);
         } else {
             assert!(matches!(published.status.as_u16(), 200 | 404));
             assert_eq!(stopped.status, 204);
