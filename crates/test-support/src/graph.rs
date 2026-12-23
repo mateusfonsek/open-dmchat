@@ -127,10 +127,25 @@ impl GraphApi for FakeGraph {
 /// user profile) or `graph_error(10, Some(2534023))` (private reply used).
 pub fn graph_error(code: i64, subcode: Option<i64>) -> GraphError {
     GraphError::Api {
+        usage: Default::default(),
         http_status: 400,
         code,
         subcode,
         message: format!("synthetic graph error {code}"),
+    }
+}
+
+/// A synthetic throttle with a business usage estimate.
+pub fn throttled(code: i64, minutes: u64) -> GraphError {
+    GraphError::Api {
+        http_status: 429,
+        code,
+        subcode: None,
+        message: String::new(),
+        usage: dmchat_channel_instagram::graph::GraphUsage {
+            regain_minutes: Some(minutes),
+            app: None,
+        },
     }
 }
 

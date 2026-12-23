@@ -5,7 +5,7 @@
 use anyhow::{Context, Result};
 use chrono::{DateTime, Duration, Utc};
 use dmchat_channel_instagram::{
-    graph::GraphError,
+    graph::{GraphError, GraphUsage},
     send::{self, Recipient, Rejection},
 };
 use dmchat_content::Message;
@@ -81,10 +81,29 @@ impl std::fmt::Display for BeforeRequest {
 
 const NO_CHANNEL_ACCOUNT: &str = "Account has no channel account";
 
-/// Backoff of the `count`-th throttle of one message: 30 s doubling to 15 min.
-pub fn throttle_delay(count: i32) -> Duration {
+/// Sends and follow status lookups share the same account and app limits.
+pub(super) async fn cool_down(
+    conn: &mut PgConnection,
+    account_id: Uuid,
+    code: i64,
+    usage: GraphUsage,
+    count: i32,
+    now: DateTime<Utc>,
+) -> Result<DateTime<Utc>> {
     let exponent = count.clamp(1, 16) - 1;
-    Duration::seconds((30_i64 << exponent).min(15 * 60))
+    let backoff = Duration::seconds((30_i64 << exponent).min(15 * 60));
+    // Cap the untrusted estimate before converting minutes to a duration.
+    let delay = match usage.regain_minutes {
+        Some(minutes) if minutes > 0 => Duration::minutes(minutes.min(24 * 60) as i64),
+        _ => backoff,
+    };
+    let resume_at = now + delay;
+    account::slow_sends(conn, account_id, resume_at, resume_at + delay).await?;
+    if code == 4 {
+        // The estimate belongs to the business. X-App-Usage has no retry time.
+        account::slow_app(conn, now + backoff).await?;
+    }
+    Ok(resume_at)
 }
 
 pub async fn handle(ctx: &WorkerContext, conn: &mut PgConnection, job: &Job) -> Result<Outcome> {
@@ -177,6 +196,7 @@ pub async fn handle(ctx: &WorkerContext, conn: &mut PgConnection, job: &Job) -> 
             http_status,
             code,
             subcode,
+            usage,
             ..
         }) => {
             let rejection = send::rejection(http_status, code, subcode);
@@ -200,7 +220,7 @@ pub async fn handle(ctx: &WorkerContext, conn: &mut PgConnection, job: &Job) -> 
                 }
                 Rejection::Permanent(reason) => reason,
                 Rejection::Throttled => {
-                    return throttled(ctx, conn, account_id, &message, code, subcode, now).await;
+                    return throttled(ctx, conn, account_id, &message, code, subcode, usage).await;
                 }
                 Rejection::Temporary => "Instagram temporarily unavailable",
             };
@@ -333,8 +353,8 @@ async fn prepare(
 }
 
 /// Waits out Meta's rolling rate-limit windows without charging job attempts:
-/// the message backs off for up to the throttle budget, then fails. The head
-/// send stays pending, so later sends of its partition keep their order.
+/// the first throttle at or after the message deadline fails the message.
+/// Even that rejection updates the limits shared by other sends and lookups.
 async fn throttled(
     ctx: &WorkerContext,
     conn: &mut PgConnection,
@@ -342,8 +362,11 @@ async fn throttled(
     message: &run::Outbound,
     code: i64,
     subcode: Option<i64>,
-    now: DateTime<Utc>,
+    usage: GraphUsage,
 ) -> Result<Outcome> {
+    let now = ctx.clock.now();
+    let count = message.throttle_count + 1;
+    let resume_at = cool_down(conn, account_id, code, usage, count, now).await?;
     let since = message.throttled_since.unwrap_or(now);
     let deadline = since + ctx.throttle_budget;
     if now >= deadline {
@@ -358,15 +381,9 @@ async fn throttled(
         .await?;
         return Ok(Outcome::Done);
     }
-    let count = message.throttle_count + 1;
-    let delay = throttle_delay(count);
-    let resume_at = (now + delay).min(deadline);
     run::await_throttle(conn, account_id, message.id, since, count).await?;
-    account::slow_sends(conn, account_id, resume_at, resume_at + delay).await?;
-    if code == 4 {
-        account::slow_app(conn, resume_at).await?;
-    }
-    Ok(Outcome::Postpone(resume_at))
+    // The claim query still holds this job until all shared pauses expire.
+    Ok(Outcome::Postpone(resume_at.min(deadline)))
 }
 
 /// Resolves the reservation of a send attempt that ended in an error, in the

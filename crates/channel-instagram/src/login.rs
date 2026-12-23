@@ -53,6 +53,7 @@ impl LoginFailure {
             code,
             subcode,
             message,
+            ..
         } = error
         else {
             return Self::new(step, "Graph transport failure");
@@ -243,6 +244,7 @@ mod tests {
         let failure = LoginFailure::graph(
             SUBSCRIBE,
             GraphError::Api {
+                usage: Default::default(),
                 http_status: 400,
                 code: 10,
                 subcode: Some(123),

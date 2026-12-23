@@ -42,6 +42,8 @@ pub enum Outcome {
     Done,
     /// Commit a known rejection and charge the job retry budget together.
     Retry(&'static str),
+    /// Charge an attempt with an explicit retry time instead of job backoff.
+    RetryAt(&'static str, DateTime<Utc>),
     /// A periodic job finished this cycle: run it again at the given time
     /// with a fresh retry budget.
     RunAgainAt(DateTime<Utc>),
@@ -122,6 +124,11 @@ pub async fn run_once(ctx: &WorkerContext) -> Result<Option<Handled>> {
                 Outcome::Retry(reason) => dmchat_jobs::fail(&mut *tx, &job, reason, now)
                     .await
                     .map(|_| ()),
+                Outcome::RetryAt(reason, at) => {
+                    dmchat_jobs::fail_with_retry_at(&mut *tx, &job, reason, *at, now)
+                        .await
+                        .map(|_| ())
+                }
                 Outcome::Done => dmchat_jobs::complete(&mut *tx, &job, now).await,
                 Outcome::RunAgainAt(at) => {
                     dmchat_jobs::run_again_at(&mut *tx, &job, *at, now).await

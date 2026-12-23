@@ -55,6 +55,7 @@ mod tests {
 
     fn api_error(code: i64) -> GraphError {
         GraphError::Api {
+            usage: Default::default(),
             http_status: 400,
             code,
             subcode: None,
