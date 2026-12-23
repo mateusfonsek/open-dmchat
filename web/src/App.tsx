@@ -196,29 +196,31 @@ export function App() {
 					<section className="shell" key={active.id}>
 						<div className="row">
 							<Identity account={active} />
-							{view === "automations" ? (
-								<button type="button" onClick={() => setView("settings")}>
-									<Settings2 size={17} />
-									{t.settings}
-								</button>
-							) : (
-								<button type="button" onClick={() => setView("automations")}>
-									<Workflow size={17} />
-									{t.automations}
-								</button>
-							)}
-							{accounts.length > 1 && (
-								<button
-									type="button"
-									onClick={() => {
-										setSelected(undefined);
-										setView("automations");
-									}}
-								>
-									<ArrowLeftRight size={17} />
-									{t.change}
-								</button>
-							)}
+							<div className="nav">
+								{view === "automations" ? (
+									<button type="button" onClick={() => setView("settings")}>
+										<Settings2 size={17} />
+										{t.settings}
+									</button>
+								) : (
+									<button type="button" onClick={() => setView("automations")}>
+										<Workflow size={17} />
+										{t.automations}
+									</button>
+								)}
+								{accounts.length > 1 && (
+									<button
+										type="button"
+										onClick={() => {
+											setSelected(undefined);
+											setView("automations");
+										}}
+									>
+										<ArrowLeftRight size={17} />
+										{t.change}
+									</button>
+								)}
+							</div>
 						</div>
 						{active.disconnected && (
 							<div role="alert">
