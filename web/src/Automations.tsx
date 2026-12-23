@@ -158,7 +158,10 @@ export function Automations({ accountId, t, language }: Props) {
 							>
 								<Zap size={20} />
 								<strong>{t.templateName}</strong>
-								<span className="scope">{postLabel(a)}</span>
+								<span className="details">
+									<Keywords automation={a} t={t} />
+									<span>{postLabel(a)}</span>
+								</span>
 								<Status automation={a} t={t} />
 							</button>
 							<button
@@ -206,6 +209,21 @@ function scopeOf(automation: Automation): {
 		};
 	const answers = automation.answers as LinkAnswers;
 	return { scope: answers.post_scope, mediaId: answers.media_id };
+}
+
+/**
+ * The saved form's keywords, which tell automations of one template apart. The
+ * API does not expose the published ones, so with unpublished changes these
+ * may be newer than what matches.
+ */
+function Keywords({ automation, t }: { automation: Automation; t: Texts }) {
+	const keywords = (automation.answers as LinkAnswers).keywords.join(", ");
+	if (!keywords) return null;
+	return (
+		<span title={keywords}>
+			{t.keywords}: {keywords}
+		</span>
+	);
 }
 
 /** The status badge, plus "unpublished changes" once something is live. */
@@ -395,11 +413,13 @@ function Editor({
 			</button>
 			<div className="heading">
 				<h1>{t.templateName}</h1>
-				<Status automation={automation} t={t} />
-				<button className="activity-link" type="button" onClick={onActivity}>
-					<History size={17} />
-					{t.activity.open}
-				</button>
+				<div className="meta">
+					<Status automation={automation} t={t} />
+					<button className="activity-link" type="button" onClick={onActivity}>
+						<History size={17} />
+						{t.activity.open}
+					</button>
+				</div>
 			</div>
 			<p>{t.templateHint}</p>
 
@@ -891,22 +911,24 @@ function Editor({
 				{confirming ? (
 					<div className="confirm">
 						<p>{t.deleteConfirm}</p>
-						<button
-							type="button"
-							className="danger"
-							disabled={busy}
-							onClick={() => lifecycle("delete")}
-						>
-							<Trash2 size={17} />
-							{t.deleteForever}
-						</button>
-						<button
-							type="button"
-							disabled={busy}
-							onClick={() => setConfirming(false)}
-						>
-							{t.cancel}
-						</button>
+						<div>
+							<button
+								type="button"
+								className="danger"
+								disabled={busy}
+								onClick={() => lifecycle("delete")}
+							>
+								<Trash2 size={17} />
+								{t.deleteForever}
+							</button>
+							<button
+								type="button"
+								disabled={busy}
+								onClick={() => setConfirming(false)}
+							>
+								{t.cancel}
+							</button>
+						</div>
 					</div>
 				) : (
 					<button

@@ -199,3 +199,38 @@ it("shows the published post, not the draft's, for live automations", async () =
 	await screen.findByText("New guide");
 	expect(screen.queryByText("Any post")).toBeNull();
 });
+
+it("tells automations of the same template apart by their keywords", async () => {
+	const withKeywords = (id: string, keywords: string[]) => ({
+		...base,
+		id,
+		live_post_scope: "any",
+		live_media_id: null,
+		answers: { ...base.answers, keywords },
+	});
+	vi.stubGlobal(
+		"fetch",
+		vi.fn(async () =>
+			json([
+				withKeywords("a1", ["link", "guide"]),
+				withKeywords("a2", ["ebook"]),
+				withKeywords("a3", []),
+			]),
+		),
+	);
+	const { rerender } = render(
+		<Automations accountId="acc" t={messages.en} language="en" />,
+	);
+	const rows = await screen.findAllByRole("listitem");
+	expect(rows[0].textContent).toContain("Keywords: link, guide");
+	// The whole list stays reachable when the row truncates it.
+	screen.getByTitle("link, guide");
+	expect(rows[1].textContent).toContain("Keywords: ebook");
+	// A new draft has none yet: no empty label.
+	expect(rows[2].textContent).not.toContain("Keywords");
+
+	rerender(
+		<Automations accountId="acc" t={messages["pt-BR"]} language="pt-BR" />,
+	);
+	expect(rows[1].textContent).toContain("Palavras-chave: ebook");
+});
