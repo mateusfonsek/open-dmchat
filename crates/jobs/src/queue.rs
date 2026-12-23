@@ -356,11 +356,22 @@ pub async fn fail<'e>(
     error: &str,
     now: DateTime<Utc>,
 ) -> Result<JobStatus, JobError> {
+    fail_with_retry_at(executor, job, error, now + backoff(job.attempts + 1), now).await
+}
+
+/// Charge the same attempt as [`fail`] with an explicit retry time.
+pub async fn fail_with_retry_at<'e>(
+    executor: impl PgExecutor<'e>,
+    job: &Job,
+    error: &str,
+    retry_at: DateTime<Utc>,
+    now: DateTime<Utc>,
+) -> Result<JobStatus, JobError> {
     let attempts = job.attempts + 1;
     let (status, run_at) = if attempts >= job.max_attempts {
         (JobStatus::Failed, job.run_at)
     } else {
-        (JobStatus::Pending, now + backoff(attempts))
+        (JobStatus::Pending, retry_at)
     };
     let status_text = if status == JobStatus::Failed {
         "failed"
