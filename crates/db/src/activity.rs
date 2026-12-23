@@ -178,3 +178,59 @@ pub async fn messages(
     .fetch_all(conn)
     .await
 }
+
+/// A comment or tap that a safety rule or an inactive automation held back.
+#[derive(Debug, Clone, FromRow)]
+pub struct HeldEvent {
+    pub id: Uuid,
+    /// `comment` or `tap`.
+    pub kind: String,
+    pub contact_id: Uuid,
+    pub username: Option<String>,
+    /// The comment's text; taps have none.
+    pub text: Option<String>,
+    pub hold_reason: String,
+    pub received_at: DateTime<Utc>,
+    /// Set while the contact is still paused.
+    pub paused_until: Option<DateTime<Utc>>,
+}
+
+/// Up to `limit` held events of the Account, newest first, strictly after
+/// `after` (its `created_at` is the event's `received_at`) in that order.
+/// Taps with an invalid payload are noise from outside: they are left out.
+pub async fn held_events(
+    conn: &mut PgConnection,
+    account_id: Uuid,
+    after: Option<Cursor>,
+    limit: i64,
+    now: DateTime<Utc>,
+) -> sqlx::Result<Vec<HeldEvent>> {
+    // Each side is limited on its own, so both are read from their index.
+    sqlx::query_as(&format!(
+        "SELECT r.id, r.kind, r.contact_id, {USERNAME}, r.text, r.hold_reason, r.received_at,
+                CASE WHEN c.paused_until > $5 THEN c.paused_until END AS paused_until
+           FROM ((SELECT id, account_id, contact_id, 'comment' AS kind, text, hold_reason,
+                         received_at
+                    FROM comment_event
+                   WHERE account_id = $1 AND hold_reason IS NOT NULL
+                     AND ($2::timestamptz IS NULL OR (received_at, id) < ($2, $3))
+                   ORDER BY received_at DESC, id DESC LIMIT $4)
+                 UNION ALL
+                 (SELECT id, account_id, contact_id, 'tap', NULL, hold_reason, received_at
+                    FROM message_event
+                   WHERE account_id = $1 AND hold_reason IS NOT NULL
+                     AND hold_reason <> 'invalid_payload'
+                     AND ($2::timestamptz IS NULL OR (received_at, id) < ($2, $3))
+                   ORDER BY received_at DESC, id DESC LIMIT $4)) r
+           JOIN contact c ON c.account_id = r.account_id AND c.id = r.contact_id
+          ORDER BY r.received_at DESC, r.id DESC
+          LIMIT $4"
+    ))
+    .bind(account_id)
+    .bind(after.map(|c| c.created_at))
+    .bind(after.map(|c| c.id))
+    .bind(limit)
+    .bind(now)
+    .fetch_all(conn)
+    .await
+}

@@ -7,6 +7,7 @@ mod activity;
 mod auth;
 mod automations;
 pub mod config;
+mod held_events;
 mod settings;
 mod webhook;
 
