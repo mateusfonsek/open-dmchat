@@ -56,7 +56,15 @@ pub async fn reserve(
     }
     // Fence stale workers before making a reservation that survives rollback.
     dmchat_jobs::lock_claim(conn, job).await?;
-    match account::reserve_send_slot(conn, account_id, ctx.clock.now(), ctx.send_interval).await? {
+    match account::reserve_send_slot(
+        conn,
+        account_id,
+        ctx.clock.now(),
+        ctx.send_interval,
+        ctx.send_burst,
+    )
+    .await?
+    {
         SendSlot::Reserved => {}
         SendSlot::Wait(next) => return Ok(Some(Outcome::Postpone(next))),
         SendSlot::Missing => {

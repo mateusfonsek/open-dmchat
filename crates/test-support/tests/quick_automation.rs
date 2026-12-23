@@ -541,7 +541,7 @@ async fn like_and_public_reply_precede_private_reply_and_never_loop(pool: PgPool
     for _ in 0..2 {
         comment(&app, IG, Comment::new("c2", "link").reply_to("parent")).await;
     }
-    deliver_paced(&app).await;
+    // All three calls must complete without advancing the fake clock.
     let calls = app.graph.calls();
     let actions = &calls[before..];
     assert_eq!(actions.len(), 3);
@@ -1852,6 +1852,38 @@ async fn final_throttle_pauses_the_account_and_applies_app_backoff(pool: PgPool)
 }
 
 #[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
+async fn two_workers_share_one_burst_and_refill_one_call_per_interval(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let a = owner(&app, "a", IG).await;
+    live_automation(&app, &a, json!({})).await;
+    let entries = (0..10)
+        .map(|i| {
+            Comment::new(&format!("comment-{i}"), "link")
+                .by(&format!("contact-{i}"))
+                .entry(IG)
+        })
+        .collect();
+    assert_eq!(
+        app.post_webhook(&fixtures::delivery(entries)).await.status,
+        200
+    );
+    tokio::join!(app.drain_jobs(), app.drain_jobs());
+    // Contention on the account row can postpone a claim by one second.
+    app.advance(Duration::seconds(1));
+    app.drain_jobs().await;
+    assert_eq!(sends(&app, IG).len(), 5);
+    app.advance(Duration::milliseconds(3999));
+    for expected in 6..=10 {
+        app.drain_jobs().await;
+        assert_eq!(sends(&app, IG).len(), expected - 1);
+        app.advance(Duration::milliseconds(1));
+        tokio::join!(app.drain_jobs(), app.drain_jobs());
+        assert_eq!(sends(&app, IG).len(), expected);
+        app.advance(Duration::milliseconds(4999));
+    }
+}
+
+#[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
 async fn business_estimate_does_not_extend_app_wide_backoff(pool: PgPool) {
     let app = TestApp::new(pool).await;
     let a = owner(&app, "a", IG).await;
@@ -1872,7 +1904,12 @@ async fn business_estimate_does_not_extend_app_wide_backoff(pool: PgPool) {
     app.advance(Duration::seconds(1));
     app.drain_jobs().await;
     assert_eq!(sends(&app, OTHER_IG).len(), 1);
-    app.advance(Duration::seconds(149));
+    comment(&app, OTHER_IG, Comment::new("after", "link")).await;
+    assert_eq!(sends(&app, OTHER_IG).len(), 1);
+    app.advance(Duration::seconds(5));
+    app.drain_jobs().await;
+    assert_eq!(sends(&app, OTHER_IG).len(), 2);
+    app.advance(Duration::seconds(144));
     app.drain_jobs().await;
     assert_eq!(sends(&app, IG).len(), 1);
     app.advance(Duration::seconds(1));
@@ -1935,7 +1972,7 @@ async fn a_database_error_before_the_request_retries_and_never_stays_sending(poo
 
 #[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
 async fn a_missing_channel_account_fails_the_message_instead_of_waiting(pool: PgPool) {
-    let app = TestApp::new(pool).await;
+    let app = TestApp::new(pool).await.without_send_burst();
     let a = owner(&app, "business", IG).await;
     live_automation(&app, &a, json!({})).await;
     comment(&app, IG, Comment::new("first", "link")).await;
@@ -2098,13 +2135,18 @@ async fn throttling_slows_only_one_account_and_then_expires(pool: PgPool) {
     app.advance(Duration::seconds(5));
     app.drain_jobs().await;
     assert_eq!(sends(&app, IG).len(), 3);
-    app.advance(Duration::minutes(1));
+    // The half-speed period ends at +60 s without banking a burst.
+    app.advance(Duration::seconds(20));
     comment(&app, IG, Comment::new("normal", "link")).await;
     comment(&app, IG, Comment::new("paced", "link")).await;
     assert_eq!(sends(&app, IG).len(), 4);
     app.advance(Duration::seconds(5));
     app.drain_jobs().await;
     assert_eq!(sends(&app, IG).len(), 5);
+    app.advance(Duration::minutes(1));
+    comment(&app, IG, Comment::new("idle", "link")).await;
+    comment(&app, IG, Comment::new("burst", "link")).await;
+    assert_eq!(sends(&app, IG).len(), 7);
 }
 
 async fn delivery(app: &TestApp, owner: &Owner, comment: &str) -> (String, Option<String>) {

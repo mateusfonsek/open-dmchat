@@ -30,6 +30,7 @@ async fn main() -> Result<()> {
         clock: Arc::new(SystemClock),
         graph: Arc::new(HttpGraphApi::default()),
         send_interval: config.send_interval,
+        send_burst: config.send_burst,
         throttle_budget: config.throttle_budget,
         token_key: config.token_key.clone(),
     };

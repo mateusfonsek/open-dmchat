@@ -180,24 +180,23 @@ pub async fn reserve_send_slot(
     account_id: Uuid,
     now: DateTime<Utc>,
     interval: Duration,
+    burst: std::num::NonZeroU16,
 ) -> sqlx::Result<SendSlot> {
-    let app: Option<(DateTime<Utc>,)> =
-        sqlx::query_as("SELECT resume_at FROM app_throttle WHERE resume_at > $1")
-            .bind(now)
+    let app_resume: Option<DateTime<Utc>> =
+        sqlx::query_scalar("SELECT resume_at FROM app_throttle")
             .fetch_optional(&mut *conn)
             .await?;
-    if let Some((resume_at,)) = app {
+    if let Some(resume_at) = app_resume.filter(|at| *at > now) {
         return Ok(SendSlot::Wait(resume_at));
     }
-    let slot: Option<(Option<DateTime<Utc>>, bool)> = sqlx::query_as(
-        "SELECT next_send_at, coalesce(slow_until > $2, false)
+    let slot = sqlx::query_as::<_, (Option<DateTime<Utc>>, Option<DateTime<Utc>>)>(
+        "SELECT next_send_at, slow_until
          FROM channel_account WHERE account_id=$1 FOR UPDATE SKIP LOCKED",
     )
     .bind(account_id)
-    .bind(now)
     .fetch_optional(&mut *conn)
     .await?;
-    let Some((next, slow)) = slot else {
+    let Some((next, slow_until)) = slot else {
         // Skipped rows are invisible here; tell "busy" from "missing".
         let exists: bool =
             sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM channel_account WHERE account_id=$1)")
@@ -213,7 +212,18 @@ pub async fn reserve_send_slot(
     if let Some(at) = next.filter(|at| *at > now) {
         return Ok(SendSlot::Wait(at));
     }
-    let next = now + if slow { interval * 2 } else { interval };
+    // A past next_send_at represents saved intervals. Keep at most burst - 1
+    // in addition to the current slot, and spend exactly one per reservation.
+    // slow_sends advances the account clock to its cooldown boundary. Apply
+    // the app boundary lazily so code 4 needs no update across all Accounts.
+    // The half-speed recovery period earns no burst credit either.
+    let next = if slow_until.is_some_and(|until| until > now) {
+        now + interval * 2
+    } else {
+        let oldest = now - interval * (i32::from(burst.get()) - 1);
+        let available = next.max(app_resume).max(slow_until).unwrap_or(oldest);
+        available.max(oldest) + interval
+    };
     sqlx::query("UPDATE channel_account SET next_send_at=$2 WHERE account_id=$1")
         .bind(account_id)
         .bind(next)

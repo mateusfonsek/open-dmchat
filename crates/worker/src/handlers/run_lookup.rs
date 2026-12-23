@@ -137,7 +137,15 @@ pub async fn prepare(ctx: &WorkerContext, conn: &mut PgConnection, job: &Job) ->
     // A lookup is a Graph call like a send: it waits out the same pacing and
     // cooldowns (#10's limiter) and takes a slot.
     dmchat_jobs::lock_claim(conn, job).await?;
-    match account::reserve_send_slot(conn, account_id, ctx.clock.now(), ctx.send_interval).await? {
+    match account::reserve_send_slot(
+        conn,
+        account_id,
+        ctx.clock.now(),
+        ctx.send_interval,
+        ctx.send_burst,
+    )
+    .await?
+    {
         SendSlot::Reserved => {}
         SendSlot::Wait(at) => return Ok(Prepared::Done(Outcome::Postpone(at))),
         SendSlot::Missing => {

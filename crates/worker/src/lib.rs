@@ -27,6 +27,7 @@ pub struct WorkerContext {
     pub choose_reply: fn(&[String]) -> Option<&String>,
     pub pool: PgPool,
     pub send_interval: Duration,
+    pub send_burst: std::num::NonZeroU16,
     /// How long a throttled message keeps backing off before it fails.
     pub throttle_budget: Duration,
     pub clock: Arc<dyn Clock>,

@@ -29,6 +29,10 @@ struct Owner {
 /// follow gate, and has the contact comment. Returns the welcome button's
 /// payload.
 async fn gated(app: &TestApp) -> (Owner, String) {
+    gated_with_public_actions(app, false).await
+}
+
+async fn gated_with_public_actions(app: &TestApp, public: bool) -> (Owner, String) {
     let (cookie, account) = app.sign_in_account("portfolio", IG).await;
     let owner = Owner { cookie, account };
     let uri = format!("/api/accounts/{account}/automations");
@@ -50,8 +54,12 @@ async fn gated(app: &TestApp) -> (Owner, String) {
             &format!("{uri}/{id}"),
             &owner.cookie,
             &json!({
-                "toggles": {"welcome_message": true, "ask_to_follow": true},
+                "toggles": {
+                    "welcome_message": true, "ask_to_follow": true,
+                    "like_comment": public, "public_reply": public
+                },
                 "answers": {
+                    "public_reply_variants": ["Check your DMs"],
                     "post_scope": "specific",
                     "media_id": POST,
                     "keywords": ["link"],
@@ -125,6 +133,11 @@ fn fails(app: &TestApp, error: GraphError) {
 
 async fn tap(app: &TestApp, mid: &str, payload: &str) {
     app.advance(Duration::seconds(5));
+    tap_now(app, mid, payload).await;
+    settle(app).await;
+}
+
+async fn tap_now(app: &TestApp, mid: &str, payload: &str) {
     let item = json!({
         "sender": {"id": fixtures::CONTACT_ID},
         "recipient": {"id": IG},
@@ -133,9 +146,6 @@ async fn tap(app: &TestApp, mid: &str, payload: &str) {
     let delivery = fixtures::delivery(vec![json!({"id": IG, "messaging": [item]})]);
     assert_eq!(app.post_webhook(&delivery).await.status, 200);
     app.drain_jobs().await;
-    // The lookup takes a Graph slot of the Instagram account like a send, so
-    // the next message goes out one send interval later.
-    settle(app).await;
 }
 
 async fn settle(app: &TestApp) {
@@ -179,9 +189,10 @@ fn run(status: &str, steps: &[&str]) -> (String, Option<String>, Vec<String>) {
 #[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
 async fn a_follower_gets_the_link_right_after_the_welcome_tap(pool: PgPool) {
     let app = TestApp::new(pool).await;
-    let (owner, welcome) = gated(&app).await;
+    let (owner, welcome) = gated_with_public_actions(&app, true).await;
     follows(&app, true);
-    tap(&app, "tap-1", &welcome).await;
+    // Like, public reply, private reply, lookup and link fit the default burst.
+    tap_now(&app, "tap-1", &welcome).await;
     let sent = sends(&app);
     assert_eq!(sent.len(), 2);
     assert_eq!(text(&sent[1]), LINK);
