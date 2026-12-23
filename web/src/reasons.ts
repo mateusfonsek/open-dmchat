@@ -34,10 +34,10 @@ export const REASONS: Record<string, Record<Language, string>> = {
 		en: "The automation was deleted",
 		"pt-BR": "A automação foi excluída",
 	},
-	// Comment hold reasons.
+	// Comment hold reasons: worded as history, the contact may have changed since.
 	paused: {
-		en: "The contact is paused",
-		"pt-BR": "O contato está pausado",
+		en: "The contact was paused",
+		"pt-BR": "O contato estava pausado",
 	},
 	max_runs_per_hour: {
 		en: "Too many runs for this contact in the last hour",

@@ -1,11 +1,12 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { Automations } from "./Automations";
 import { HeldEvents } from "./HeldEvents";
 import { messages } from "./i18n";
 
 afterEach(() => {
 	cleanup();
+	vi.useRealTimers();
 	vi.unstubAllGlobals();
 });
 
@@ -81,7 +82,7 @@ it("lists held comments and taps with the reason, page by page", async () => {
 	show();
 	expect(await screen.findByText("“link e1”")).toBeTruthy();
 	expect(screen.getByText("Tapped a button")).toBeTruthy();
-	expect(screen.getAllByText("The contact is paused")).toHaveLength(3);
+	expect(screen.getAllByText("The contact was paused")).toHaveLength(3);
 	expect(screen.getAllByText(/^Paused until .*2030/)).toHaveLength(3);
 	fireEvent.click(screen.getByText("Load more"));
 	expect(await screen.findByText("“link e4”")).toBeTruthy();
@@ -104,6 +105,9 @@ it("resumes a contact on all of its events, leaving others paused", async () => 
 	expect(calls[1]).toBe("POST /api/accounts/acc/contacts/k1/resume");
 	expect(screen.queryByLabelText("Resume @ana")).toBeNull();
 	expect(screen.getByLabelText("Resume @bia")).toBeTruthy();
+	// The reason tells what happened then, not how the contact stands now.
+	expect(screen.getAllByText("The contact was paused")).toHaveLength(3);
+	expect(screen.getAllByText(/^Paused until/)).toHaveLength(1);
 });
 
 it("keeps the contact paused when resuming fails", async () => {
@@ -119,6 +123,68 @@ it("speaks Brazilian Portuguese", async () => {
 	show("pt-BR");
 	expect(await screen.findByText("Eventos retidos")).toBeTruthy();
 	expect(await screen.findByText("Tocou em um botão")).toBeTruthy();
-	expect(screen.getAllByText("O contato está pausado")).toHaveLength(3);
+	expect(screen.getAllByText("O contato estava pausado")).toHaveLength(3);
 	expect(screen.getAllByText("Retomar")).toHaveLength(3);
+});
+
+it("hides the deadline and Resume of loaded rows when the pause ends", async () => {
+	vi.useFakeTimers({ now: new Date("2030-01-02T08:59:59Z") });
+	server();
+	show();
+	await act(() => vi.advanceTimersByTimeAsync(0));
+	expect(screen.getAllByText("Resume")).toHaveLength(3);
+	fireEvent.click(screen.getByText("Load more"));
+	await act(() => vi.advanceTimersByTimeAsync(500));
+	expect(screen.getAllByText("Resume")).toHaveLength(3);
+	await act(() => vi.advanceTimersByTimeAsync(600));
+	expect(screen.queryByText("Resume")).toBeNull();
+	expect(screen.queryByText(/^Paused until/)).toBeNull();
+	expect(screen.getAllByText("The contact was paused")).toHaveLength(3);
+});
+
+it("keeps a pause longer than the longest timer", async () => {
+	vi.useFakeTimers({ now: new Date("2029-12-03T09:00:00Z") });
+	server();
+	show();
+	await act(() => vi.advanceTimersByTimeAsync(0));
+	await act(() => vi.advanceTimersByTimeAsync(1000));
+	expect(screen.getAllByText("Resume")).toHaveLength(3);
+	// Two steps: the second timer is set once the first one has rendered.
+	await act(() => vi.advanceTimersByTimeAsync(2 ** 31));
+	expect(screen.getAllByText("Resume")).toHaveLength(3);
+	await act(() => vi.advanceTimersByTimeAsync(30 * 24 * 3600 * 1000 - 2 ** 31));
+	expect(screen.queryByText("Resume")).toBeNull();
+});
+
+it("reloads on window focus without a stale answer undoing a resume", async () => {
+	const calls = server();
+	show();
+	await screen.findByText("“link e1”");
+	let answer = (_: Response) => {};
+	vi.mocked(fetch).mockImplementationOnce(async (url) => {
+		calls.push(`GET ${url}`);
+		return new Promise<Response>((resolve) => {
+			answer = resolve;
+		});
+	});
+	const stale = new Response(
+		JSON.stringify({ events: [held("e1", {})], next_cursor: null }),
+	);
+	fireEvent.focus(window);
+	expect(calls[1]).toBe("GET /api/accounts/acc/held-events");
+	fireEvent.click(screen.getAllByLabelText("Resume @ana")[0]);
+	await screen.findByText("Automations are on again for @ana.");
+	await act(async () => answer(stale));
+	expect(screen.queryByLabelText("Resume @ana")).toBeNull();
+	expect(screen.getByText("“link e3”")).toBeTruthy();
+
+	// The next focus shows what the server says now.
+	vi.mocked(fetch).mockResolvedValueOnce(
+		new Response(
+			JSON.stringify({ events: [held("e9", {})], next_cursor: null }),
+		),
+	);
+	fireEvent.focus(window);
+	expect(await screen.findByText("“link e9”")).toBeTruthy();
+	expect(screen.queryByText("“link e3”")).toBeNull();
 });
