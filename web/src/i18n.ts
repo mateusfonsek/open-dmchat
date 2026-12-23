@@ -120,6 +120,15 @@ export const messages = {
 			invalid_url: "Use a full https:// link.",
 			requires: "Turn on the option this one needs first.",
 		},
+		held: {
+			title: "Held events",
+			hint: "Comments and button taps that should have started an automation but were held back. Resuming a contact applies to what comes next; it doesn’t replay these.",
+			none: "Nothing was held back.",
+			tap: "Tapped a button",
+			pausedUntil: "Paused until {time}",
+			resume: "Resume",
+			resumed: "Automations are on again for {contact}.",
+		},
 		activity: {
 			title: "Activity",
 			open: "Activity",
@@ -289,6 +298,15 @@ export const messages = {
 			too_many: "No máximo {limit}.",
 			invalid_url: "Use um link completo com https://.",
 			requires: "Ative antes a opção da qual esta depende.",
+		},
+		held: {
+			title: "Eventos retidos",
+			hint: "Comentários e toques em botões que deveriam ter iniciado uma automação, mas foram retidos. Retomar um contato vale para o que vier depois; estes não são reprocessados.",
+			none: "Nada foi retido.",
+			tap: "Tocou em um botão",
+			pausedUntil: "Pausado até {time}",
+			resume: "Retomar",
+			resumed: "As automações voltaram a funcionar para {contact}.",
 		},
 		activity: {
 			title: "Atividade",
