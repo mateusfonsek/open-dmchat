@@ -29,6 +29,10 @@ struct Owner {
 /// follow gate, and has the contact comment. Returns the welcome button's
 /// payload.
 async fn gated(app: &TestApp) -> (Owner, String) {
+    gated_with_public_actions(app, false).await
+}
+
+async fn gated_with_public_actions(app: &TestApp, public: bool) -> (Owner, String) {
     let (cookie, account) = app.sign_in_account("portfolio", IG).await;
     let owner = Owner { cookie, account };
     let uri = format!("/api/accounts/{account}/automations");
@@ -50,8 +54,12 @@ async fn gated(app: &TestApp) -> (Owner, String) {
             &format!("{uri}/{id}"),
             &owner.cookie,
             &json!({
-                "toggles": {"welcome_message": true, "ask_to_follow": true},
+                "toggles": {
+                    "welcome_message": true, "ask_to_follow": true,
+                    "like_comment": public, "public_reply": public
+                },
                 "answers": {
+                    "public_reply_variants": ["Check your DMs"],
                     "post_scope": "specific",
                     "media_id": POST,
                     "keywords": ["link"],
@@ -125,6 +133,11 @@ fn fails(app: &TestApp, error: GraphError) {
 
 async fn tap(app: &TestApp, mid: &str, payload: &str) {
     app.advance(Duration::seconds(5));
+    tap_now(app, mid, payload).await;
+    settle(app).await;
+}
+
+async fn tap_now(app: &TestApp, mid: &str, payload: &str) {
     let item = json!({
         "sender": {"id": fixtures::CONTACT_ID},
         "recipient": {"id": IG},
@@ -133,9 +146,6 @@ async fn tap(app: &TestApp, mid: &str, payload: &str) {
     let delivery = fixtures::delivery(vec![json!({"id": IG, "messaging": [item]})]);
     assert_eq!(app.post_webhook(&delivery).await.status, 200);
     app.drain_jobs().await;
-    // The lookup takes a Graph slot of the Instagram account like a send, so
-    // the next message goes out one send interval later.
-    settle(app).await;
 }
 
 async fn settle(app: &TestApp) {
@@ -179,9 +189,10 @@ fn run(status: &str, steps: &[&str]) -> (String, Option<String>, Vec<String>) {
 #[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
 async fn a_follower_gets_the_link_right_after_the_welcome_tap(pool: PgPool) {
     let app = TestApp::new(pool).await;
-    let (owner, welcome) = gated(&app).await;
+    let (owner, welcome) = gated_with_public_actions(&app, true).await;
     follows(&app, true);
-    tap(&app, "tap-1", &welcome).await;
+    // Like, public reply, private reply, lookup and link fit the default burst.
+    tap_now(&app, "tap-1", &welcome).await;
     let sent = sends(&app);
     assert_eq!(sent.len(), 2);
     assert_eq!(text(&sent[1]), LINK);
@@ -376,21 +387,32 @@ async fn hold_lookup(
     app: &TestApp,
     payload: &str,
 ) -> (dmchat_test_support::Hold, tokio::task::JoinHandle<()>) {
-    let hold = app.graph.hold(GraphMethod::Get, PROFILE);
+    hold_lookup_for(app, fixtures::CONTACT_ID, payload).await
+}
+
+async fn hold_lookup_for(
+    app: &TestApp,
+    contact: &str,
+    payload: &str,
+) -> (dmchat_test_support::Hold, tokio::task::JoinHandle<()>) {
+    let hold = app.graph.hold(GraphMethod::Get, &format!("/{contact}"));
     app.advance(Duration::seconds(5));
     let item = json!({
-        "sender": {"id": fixtures::CONTACT_ID},
+        "sender": {"id": contact},
         "recipient": {"id": IG},
-        "postback": {"mid": "held", "title": "Tap", "payload": payload}
+        "postback": {"mid": format!("held-{contact}"), "title": "Tap", "payload": payload}
     });
     let delivery = fixtures::delivery(vec![json!({"id": IG, "messaging": [item]})]);
     assert_eq!(app.post_webhook(&delivery).await.status, 200);
     let ctx = app.worker_context();
-    let worker =
-        tokio::spawn(
-            async move { while dmchat_worker::run_once(&ctx).await.unwrap().is_some() {} },
-        );
-    hold.started().await;
+    let worker = tokio::spawn(async move {
+        while let Some(handled) = dmchat_worker::run_once(&ctx).await.unwrap() {
+            assert!(handled.result.is_ok(), "{handled:?}");
+        }
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(5), hold.started())
+        .await
+        .unwrap();
     (hold, worker)
 }
 
@@ -572,4 +594,156 @@ async fn an_old_grants_yes_is_not_trusted_after_a_sign_in(pool: PgPool) {
         tap_runs(&app, &owner).await,
         [run("completed", &["condition", "send_message"])]
     );
+}
+
+#[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
+async fn concurrent_throttled_lookups_both_schedule_their_retry(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let (owner, welcome) = gated(&app).await;
+    let second = "9000000000000002";
+    let other = Comment::new("other", "link").by(second);
+    assert_eq!(app.post_webhook(&other.delivery(IG)).await.status, 200);
+    app.drain_jobs().await;
+    let other_button = button(&sends(&app)[1]);
+    fails(&app, graph_error(613, None));
+    let (first, worker) = hold_lookup(&app, &welcome).await;
+    let path = format!("/{second}");
+    app.graph
+        .fail(GraphMethod::Get, &path, graph_error(613, None));
+    let (second_call, other_worker) = hold_lookup_for(&app, second, &other_button).await;
+    // Let both completions reach the write lock together.
+    let mut tx = dmchat_db::account::begin(&app.pool, owner.account)
+        .await
+        .unwrap();
+    sqlx::query("SELECT id FROM channel_account FOR SHARE")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    first.release();
+    second_call.release();
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while sqlx::query_scalar::<_, i64>("SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock'")
+            .fetch_one(&app.pool).await.unwrap() < 2 {
+            tokio::task::yield_now().await;
+        }
+    }).await.unwrap();
+    tx.commit().await.unwrap();
+    worker.await.unwrap();
+    other_worker.await.unwrap();
+    app.advance(Duration::seconds(29));
+    app.drain_jobs().await;
+    assert_eq!(lookups(&app).len(), 1);
+    assert_eq!(app.graph.calls_to(GraphMethod::Get, &path).len(), 1);
+    app.advance(Duration::seconds(1));
+    app.drain_jobs().await;
+    // The first retry and its message can each use a half-speed slot.
+    for _ in 0..2 {
+        app.advance(Duration::seconds(10));
+        app.drain_jobs().await;
+    }
+    assert_eq!(lookups(&app).len(), 2);
+    assert_eq!(app.graph.calls_to(GraphMethod::Get, &path).len(), 2);
+}
+
+/// Stop a worker at the first connection checkout after it spent a Graph
+/// slot. A separate worker can then finish a call and commit its pause.
+async fn hold_reservation(
+    app: &TestApp,
+    owner: &Owner,
+) -> (
+    tokio::sync::watch::Sender<bool>,
+    tokio::task::JoinHandle<()>,
+) {
+    use chrono::{DateTime, Utc};
+    use tokio::sync::{Notify, watch};
+    let sql = "SELECT next_send_at FROM channel_account";
+    let before = rows::<(DateTime<Utc>,)>(app, owner, sql).await[0].0;
+    let mut ctx = app.worker_context();
+    let reserved = std::sync::Arc::new(Notify::new());
+    let signal = reserved.clone();
+    let (resume, gate) = watch::channel(false);
+    let id = owner.account;
+    ctx.pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .before_acquire(move |conn, _| {
+            let mut gate = gate.clone();
+            let signal = signal.clone();
+            Box::pin(async move {
+                use sqlx::Connection;
+                if !*gate.borrow() {
+                    let mut tx = conn.begin().await?;
+                    dmchat_db::account::scope(&mut tx, id).await?;
+                    let after: DateTime<Utc> = sqlx::query_scalar(sql).fetch_one(&mut *tx).await?;
+                    tx.commit().await?;
+                    if after != before {
+                        signal.notify_one();
+                        gate.changed().await.unwrap();
+                    }
+                }
+                Ok(true)
+            })
+        })
+        .connect_with(app.pool.connect_options().as_ref().clone())
+        .await
+        .unwrap();
+    let worker = tokio::spawn(async move {
+        while let Some(handled) = dmchat_worker::run_once(&ctx).await.unwrap() {
+            assert!(handled.result.is_ok(), "{handled:?}");
+        }
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(5), reserved.notified())
+        .await
+        .unwrap();
+    (resume, worker)
+}
+
+#[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
+async fn a_reserved_send_observes_a_concurrent_lookup_pause(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let (owner, welcome) = gated(&app).await;
+    fails(&app, graph_error(613, None));
+    let (lookup, worker) = hold_lookup(&app, &welcome).await;
+    let other = Comment::new("other", "link").by("9000000000000002");
+    assert_eq!(app.post_webhook(&other.delivery(IG)).await.status, 200);
+
+    let (resume, sender) = hold_reservation(&app, &owner).await;
+    lookup.release();
+    worker.await.unwrap();
+    resume.send(true).unwrap();
+    sender.await.unwrap();
+    assert_eq!(sends(&app).len(), 1, "the reserved send must wait");
+    app.advance(Duration::seconds(30));
+    app.drain_jobs().await;
+    settle(&app).await;
+    assert!(
+        sends(&app)
+            .iter()
+            .any(|s| s.body.as_ref().unwrap()["recipient"]["comment_id"] == "other")
+    );
+}
+
+#[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
+async fn a_reserved_lookup_observes_an_app_pause(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let (owner, welcome) = gated(&app).await;
+    follows(&app, true);
+    let delivery = fixtures::delivery(vec![json!({"id": IG, "messaging": [{
+        "sender": {"id": fixtures::CONTACT_ID}, "recipient": {"id": IG},
+        "postback": {"mid": "delayed", "title": "Tap", "payload": welcome}
+    }]})]);
+    assert_eq!(app.post_webhook(&delivery).await.status, 200);
+    let (resume, worker) = hold_reservation(&app, &owner).await;
+    let mut conn = app.pool.acquire().await.unwrap();
+    dmchat_db::account::slow_app(&mut conn, app.clock_now() + Duration::seconds(30))
+        .await
+        .unwrap();
+    resume.send(true).unwrap();
+    worker.await.unwrap();
+    assert!(lookups(&app).is_empty());
+    app.advance(Duration::seconds(30));
+    app.drain_jobs().await;
+    assert_eq!(lookups(&app).len(), 1);
+    app.advance(Duration::seconds(5));
+    app.drain_jobs().await;
+    assert_eq!(text(&sends(&app)[1]), LINK);
 }

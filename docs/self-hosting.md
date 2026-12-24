@@ -93,15 +93,22 @@ there is no default. CI checks variable names with
 | `TOKEN_ENCRYPTION_KEY` | API, worker | — | Persistent 32-byte key encoded as 64 hex digits for Instagram tokens at rest. The worker decrypts tokens to send messages, so both must share it. |
 | `COOKIE_SECURE` | Optional, API | `true` | Set false only for loopback HTTP. Compose keeps the secure default. |
 | `API_BIND_ADDR` | Optional, API | `0.0.0.0:8080` | Listener address. Compose uses this default for the proxy. |
-| `INSTAGRAM_SEND_INTERVAL_MS` | Optional, worker | `5000` | Minimum milliseconds between send attempts per Instagram account. Use a positive integer and the same setting on every worker. |
+| `INSTAGRAM_SEND_INTERVAL_MS` | Optional, worker | `5000` | Milliseconds to replenish one Graph call per Instagram account. Use a positive integer. |
+| `INSTAGRAM_SEND_BURST` | Optional, worker | `5` | Maximum immediate calls after idle time (1–65535). Set to 1 for strict spacing. |
 | `INSTAGRAM_THROTTLE_BUDGET_SECS` | Optional, worker | `3600` | Seconds a throttled message keeps backing off before it fails. Meta's rate limits use rolling windows of up to an hour. |
 | `WORKER_POLL_INTERVAL_MS` | Optional, worker | `1000` | Milliseconds to wait when the queue is empty. |
 | `RUST_LOG` | Optional, both | `info` | Tracing filter. |
 
 ### Delivery guarantees
 
-Postgres shares each Instagram account's send schedule across workers. The
-five-second default is a conservative starting point. Tune it with testers.
+Postgres shares each Instagram account's send schedule across workers. Use
+the same interval and burst size on every worker. By default an idle account
+can immediately like a comment, post a public reply, send a private reply,
+check follow status on a tap and send the next message. Sustained traffic
+then gets one call every five seconds. Tune these defaults with testers.
+Account and app cooldowns override available calls. Each affected account
+can make just one call when the pause ends, with no saved burst.
+
 When Instagram throttles a send or follow status lookup, the worker pauses
 both for that Instagram account. The pause lasts for the longest positive
 `estimated_time_to_regain_access` in `X-Business-Use-Case-Usage` (minutes),

@@ -302,8 +302,8 @@ pub async fn set_status(
 /// `reason`. Cancelling bumps `wait_seq`, which voids the runs' pending
 /// timers (ADR-0004). Returns the number of runs cancelled.
 ///
-/// A send in progress holds its message's row lock, so this waits for it and
-/// then leaves the message as sent.
+/// A message whose request is already in flight stays `sending`: a delivery
+/// is still recorded as sent, and a rejection is not retried.
 pub async fn cancel_runs(
     conn: &mut PgConnection,
     account_id: Uuid,
@@ -346,9 +346,12 @@ pub async fn delete(
     now: DateTime<Utc>,
 ) -> sqlx::Result<()> {
     cancel_runs(conn, account_id, id, AUTOMATION_DELETED, now).await?;
+    // A message in flight outlives its run (the foreign key clears `run_id`):
+    // its delivery must still reach the sent-message ledger, or its echo
+    // would be taken for a human reply.
     sqlx::query(
         "DELETE FROM outbound_message
-          WHERE account_id = $1
+          WHERE account_id = $1 AND status <> 'sending'
             AND run_id IN (SELECT id FROM run WHERE account_id = $1 AND automation_id = $2)",
     )
     .bind(account_id)

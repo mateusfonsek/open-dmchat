@@ -14,9 +14,10 @@ use dmchat_db::{
     contact, run,
 };
 use dmchat_jobs::Job;
-use sqlx::{Connection, PgConnection};
+use sqlx::PgConnection;
 use uuid::Uuid;
 
+use super::Prepared;
 use crate::{Outcome, WorkerContext};
 
 fn destination(job: &Job) -> Result<(Uuid, Uuid)> {
@@ -56,7 +57,15 @@ pub async fn reserve(
     }
     // Fence stale workers before making a reservation that survives rollback.
     dmchat_jobs::lock_claim(conn, job).await?;
-    match account::reserve_send_slot(conn, account_id, ctx.clock.now(), ctx.send_interval).await? {
+    match account::reserve_send_slot(
+        conn,
+        account_id,
+        ctx.clock.now(),
+        ctx.send_interval,
+        ctx.send_burst,
+    )
+    .await?
+    {
         SendSlot::Reserved => {}
         SendSlot::Wait(next) => return Ok(Some(Outcome::Postpone(next))),
         SendSlot::Missing => {
@@ -106,62 +115,121 @@ pub(super) async fn cool_down(
     Ok(resume_at)
 }
 
-pub async fn handle(ctx: &WorkerContext, conn: &mut PgConnection, job: &Job) -> Result<Outcome> {
+pub struct Call {
+    credentials: account::Credentials,
+    token: String,
+    request: Request,
+    /// The message already waited for a sign-in after a refused grant.
+    grant_rejected: bool,
+    /// Throttled answers this message got before this call.
+    throttle_count: i32,
+}
+
+/// Verify the claim, message and grant after the reservation committed.
+///
+/// Lock order, here and in [`complete`]: job, Business connection, channel
+/// account, message. A lookup holds the channel account while it waits for
+/// the automation, and a deactivation holds the automation while it waits
+/// for messages, so waiting for the channel account with a message locked
+/// could deadlock.
+pub async fn prepare(ctx: &WorkerContext, conn: &mut PgConnection, job: &Job) -> Result<Prepared> {
+    preflight(ctx, conn, job).await.context(BeforeRequest)
+}
+
+async fn preflight(ctx: &WorkerContext, conn: &mut PgConnection, job: &Job) -> Result<Prepared> {
     let (account_id, id) = destination(job)?;
-    let Some(message) = run::find_outbound_for_update(conn, account_id, id)
-        .await
-        .context(BeforeRequest)?
-    else {
+    dmchat_jobs::lock_claim(conn, job).await?;
+    let credentials = account::credentials(conn, account_id).await?;
+    let Some(message) = run::find_outbound_for_update(conn, account_id, id).await? else {
+        return Ok(Prepared::Done(Outcome::Done));
+    };
+    if message.status != "sending" || message.sending_job_id != Some(job.id) {
+        return Ok(Prepared::Done(Outcome::Done));
+    }
+    let call = match build_request(ctx, conn, account_id, credentials, &message).await? {
+        Ok(call) => call,
+        Err(Unsendable::Postpone) => {
+            run::release_send(conn, account_id, id).await?;
+            return Ok(Prepared::Done(Outcome::Postpone(ctx.clock.now())));
+        }
+        Err(Unsendable::Fail(reason)) => {
+            tracing::warn!(outbound_message_id = %id, reason, "message cannot be sent");
+            run::mark_failed(conn, account_id, id, None, None, reason).await?;
+            return Ok(Prepared::Done(Outcome::Done));
+        }
+    };
+    run::start_request(conn, account_id, id).await?;
+    if let Some(at) = account::send_pause(conn, account_id, ctx.clock.now()).await? {
+        run::release_send(conn, account_id, id).await?;
+        return Ok(Prepared::Done(Outcome::Postpone(at)));
+    }
+    Ok(Prepared::Send(Box::new(call)))
+}
+
+/// No database connection or lock is held while Graph answers.
+pub async fn call(ctx: &WorkerContext, call: &Call) -> Result<send::Sent, GraphError> {
+    let Call {
+        credentials,
+        token,
+        request,
+        ..
+    } = call;
+    let graph = ctx.graph.as_ref();
+    let ig = &credentials.external_id;
+    match request {
+        Request::Like(comment_id) => send::like_comment(graph, token, ig, comment_id).await,
+        Request::PublicReply { comment_id, text } => {
+            send::public_reply(graph, token, comment_id, text).await
+        }
+        Request::PrivateReply {
+            comment_id,
+            content,
+        } => send::send_message(graph, token, ig, Recipient::Comment(comment_id), content).await,
+        Request::Message {
+            contact_id,
+            content,
+        } => send::send_message(graph, token, ig, Recipient::Contact(contact_id), content).await,
+    }
+}
+
+pub async fn complete(
+    ctx: &WorkerContext,
+    conn: &mut PgConnection,
+    job: &Job,
+    call: Call,
+    sent: Result<send::Sent, GraphError>,
+) -> Result<Outcome> {
+    let (account_id, id) = destination(job)?;
+    let now = ctx.clock.now();
+    dmchat_jobs::lock_claim(conn, job).await?;
+    // What the answer says about the grant or the limits is recorded before
+    // the message is locked (see `prepare` for the lock order).
+    let mut resume_at = now;
+    if let Err(GraphError::Api {
+        http_status,
+        code,
+        subcode,
+        usage,
+        ..
+    }) = &sent
+    {
+        match send::rejection(*http_status, *code, *subcode) {
+            Rejection::BrokenConnection if !call.grant_rejected => {
+                account::break_connection(conn, account_id, &call.credentials).await?;
+            }
+            Rejection::Throttled => {
+                let count = call.throttle_count + 1;
+                resume_at = cool_down(conn, account_id, *code, *usage, count, now).await?;
+            }
+            _ => {}
+        }
+    }
+    let Some(message) = run::find_outbound_for_update(conn, account_id, id).await? else {
         return Ok(Outcome::Done);
     };
     if message.status != "sending" || message.sending_job_id != Some(job.id) {
         return Ok(Outcome::Done);
     }
-    let mut grant = conn.begin().await.context(BeforeRequest)?;
-    // The channel account stays locked through the HTTP call:
-    // the token used below belongs to the Business connection that holds it
-    // now, and a sign-in cannot swap it mid-send.
-    let prepared = prepare(ctx, &mut grant, account_id, &message)
-        .await
-        .context(BeforeRequest)?;
-    let (credentials, token, request) = match prepared {
-        Ok(prepared) => prepared,
-        Err(Unsendable::Postpone) => {
-            grant.rollback().await.context(BeforeRequest)?;
-            run::release_send(conn, account_id, id)
-                .await
-                .context(BeforeRequest)?;
-            return Ok(Outcome::Postpone(ctx.clock.now()));
-        }
-        Err(Unsendable::Fail(reason)) => {
-            grant.rollback().await.context(BeforeRequest)?;
-            tracing::warn!(outbound_message_id = %id, reason, "message cannot be sent");
-            run::mark_failed(conn, account_id, id, None, None, reason)
-                .await
-                .context(BeforeRequest)?;
-            return Ok(Outcome::Done);
-        }
-    };
-    let graph = ctx.graph.as_ref();
-    let ig = &credentials.external_id;
-    let sent = match &request {
-        Request::Like(comment_id) => send::like_comment(graph, &token, ig, comment_id).await,
-        Request::PublicReply { comment_id, text } => {
-            send::public_reply(graph, &token, comment_id, text).await
-        }
-        Request::PrivateReply {
-            comment_id,
-            content,
-        } => send::send_message(graph, &token, ig, Recipient::Comment(comment_id), content).await,
-        Request::Message {
-            contact_id,
-            content,
-        } => send::send_message(graph, &token, ig, Recipient::Contact(contact_id), content).await,
-    };
-    // Release the channel lock before updating the Business connection.
-    // Sign-in takes those locks in the opposite order.
-    grant.rollback().await?;
-    let now = ctx.clock.now();
     match sent {
         Ok(sent) => {
             if sent.message_id.is_none()
@@ -196,12 +264,11 @@ pub async fn handle(ctx: &WorkerContext, conn: &mut PgConnection, job: &Job) -> 
             http_status,
             code,
             subcode,
-            usage,
             ..
         }) => {
             let rejection = send::rejection(http_status, code, subcode);
             let reason = match rejection {
-                Rejection::BrokenConnection if message.grant_rejected => {
+                Rejection::BrokenConnection if call.grant_rejected => {
                     run::mark_failed(
                         conn,
                         account_id,
@@ -214,13 +281,13 @@ pub async fn handle(ctx: &WorkerContext, conn: &mut PgConnection, job: &Job) -> 
                     return Ok(Outcome::Done);
                 }
                 Rejection::BrokenConnection => {
-                    account::break_connection(conn, account_id, &credentials).await?;
                     run::await_sign_in(conn, account_id, id).await?;
                     return Ok(Outcome::Postpone(now));
                 }
                 Rejection::Permanent(reason) => reason,
                 Rejection::Throttled => {
-                    return throttled(ctx, conn, account_id, &message, code, subcode, usage).await;
+                    return throttled(ctx, conn, account_id, &message, code, subcode, resume_at)
+                        .await;
                 }
                 Rejection::Temporary => "Instagram temporarily unavailable",
             };
@@ -264,17 +331,16 @@ enum Request {
     },
 }
 
-type Prepared = (account::Credentials, String, Request);
-
 /// Everything the request needs. Database errors are returned as `Err`;
 /// conditions that retrying cannot change as [`Unsendable::Fail`].
-async fn prepare(
+async fn build_request(
     ctx: &WorkerContext,
     grant: &mut PgConnection,
     account_id: Uuid,
+    credentials: Option<account::Credentials>,
     message: &run::Outbound,
-) -> Result<Result<Prepared, Unsendable>> {
-    let Some(credentials) = account::credentials(grant, account_id).await? else {
+) -> Result<Result<Call, Unsendable>> {
+    let Some(credentials) = credentials else {
         return Ok(Err(Unsendable::Fail(NO_CHANNEL_ACCOUNT)));
     };
     if credentials.channel_account_id != message.channel_account_id {
@@ -349,12 +415,18 @@ async fn prepare(
             )));
         }
     };
-    Ok(Ok((credentials, token, request)))
+    Ok(Ok(Call {
+        credentials,
+        token,
+        request,
+        grant_rejected: message.grant_rejected,
+        throttle_count: message.throttle_count,
+    }))
 }
 
 /// Waits out Meta's rolling rate-limit windows without charging job attempts:
 /// the first throttle at or after the message deadline fails the message.
-/// Even that rejection updates the limits shared by other sends and lookups.
+/// [`complete`] already recorded the pause shared by other sends and lookups.
 async fn throttled(
     ctx: &WorkerContext,
     conn: &mut PgConnection,
@@ -362,11 +434,10 @@ async fn throttled(
     message: &run::Outbound,
     code: i64,
     subcode: Option<i64>,
-    usage: GraphUsage,
+    resume_at: DateTime<Utc>,
 ) -> Result<Outcome> {
     let now = ctx.clock.now();
     let count = message.throttle_count + 1;
-    let resume_at = cool_down(conn, account_id, code, usage, count, now).await?;
     let since = message.throttled_since.unwrap_or(now);
     let deadline = since + ctx.throttle_budget;
     if now >= deadline {

@@ -827,3 +827,171 @@ async fn concurrent_saves_and_publishes_preserve_revision_and_lifecycle(pool: Pg
         }
     }
 }
+
+#[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
+async fn deactivation_during_http_preserves_success_and_cancels_retry(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let owner = owner(&app, "portfolio", IG).await;
+    let id = live_automation(&app, &owner, "link", "https://example.com/guide").await;
+    let path = format!("/{IG}/messages");
+    let mut requests = Vec::new();
+    for contact in ["first", "second"] {
+        comment_with_sends_queued(&app, IG, Comment::new(contact, "link").by(contact)).await;
+        let hold = app.graph.hold(GraphMethod::Post, &path);
+        let ctx = app.worker_context();
+        let worker =
+            tokio::spawn(async move { dmchat_worker::run_once(&ctx).await.unwrap().unwrap() });
+        tokio::time::timeout(std::time::Duration::from_secs(5), hold.started())
+            .await
+            .unwrap();
+        requests.push((hold, worker));
+    }
+    // Neither the channel account nor the outbox is locked during HTTP.
+    let response = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        lifecycle(&app, &owner, &id, "deactivate"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(response.status, 200);
+    app.graph
+        .respond(GraphMethod::Post, &path, json!({"message_id": "delivered"}))
+        .fail(
+            GraphMethod::Post,
+            &path,
+            dmchat_test_support::graph_error(613, None),
+        );
+    for (hold, worker) in requests {
+        hold.release();
+        let handled = worker.await.unwrap();
+        assert!(handled.result.is_ok(), "{handled:?}");
+    }
+    app.advance(Duration::minutes(2));
+    app.drain_jobs().await;
+    assert_eq!(sends(&app, IG).len(), 2);
+    assert_eq!(
+        outbox(&app, &owner).await,
+        [
+            ("failed".into(), Some("automation_deactivated".into())),
+            ("sent".into(), None)
+        ]
+    );
+}
+
+/// Runs the next job on its own worker until its Graph send is in flight.
+async fn hold_send(
+    app: &TestApp,
+) -> (
+    dmchat_test_support::Hold,
+    tokio::task::JoinHandle<dmchat_worker::Handled>,
+) {
+    let hold = app
+        .graph
+        .hold(GraphMethod::Post, &format!("/{IG}/messages"));
+    let ctx = app.worker_context();
+    let worker = tokio::spawn(async move { dmchat_worker::run_once(&ctx).await.unwrap().unwrap() });
+    tokio::time::timeout(std::time::Duration::from_secs(5), hold.started())
+        .await
+        .expect("the send is in flight");
+    (hold, worker)
+}
+
+#[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
+async fn a_throttled_send_waits_for_the_channel_account_without_its_message_locked(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let owner = owner(&app, "portfolio", IG).await;
+    let id = live_automation(&app, &owner, "link", "https://example.com/guide").await;
+    comment_with_sends_queued(&app, IG, Comment::new("first", "link")).await;
+    let (hold, worker) = hold_send(&app).await;
+    app.graph.fail(
+        GraphMethod::Post,
+        &format!("/{IG}/messages"),
+        dmchat_test_support::graph_error(613, None),
+    );
+    // Like a lookup being completed: it holds the channel account and may
+    // go on to wait for the automation.
+    let mut lookup = dmchat_db::account::begin(&app.pool, owner.account)
+        .await
+        .unwrap();
+    dmchat_db::account::credentials(&mut lookup, owner.account)
+        .await
+        .unwrap();
+    hold.release();
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM pg_stat_activity
+              WHERE datname = current_database() AND wait_event_type = 'Lock'",
+        )
+        .fetch_one(&app.pool)
+        .await
+        .unwrap()
+            == 0
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the throttled send waits for the channel account");
+    // A deactivation holds the automation and needs the message: it must not
+    // wait for the send, or the three would deadlock.
+    let response = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        lifecycle(&app, &owner, &id, "deactivate"),
+    )
+    .await
+    .expect("the message is not locked");
+    assert_eq!(response.status, 200);
+    lookup.commit().await.unwrap();
+    let handled = worker.await.unwrap();
+    assert!(handled.result.is_ok(), "{handled:?}");
+    app.advance(Duration::minutes(2));
+    app.drain_jobs().await;
+    assert_eq!(sends(&app, IG).len(), 1);
+    assert_eq!(
+        outbox(&app, &owner).await,
+        [("failed".into(), Some("automation_deactivated".into()))]
+    );
+}
+
+#[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
+async fn the_echo_of_a_send_in_flight_while_its_automation_is_deleted_is_ours(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let owner = owner(&app, "portfolio", IG).await;
+    let id = live_automation(&app, &owner, "link", "https://example.com/guide").await;
+    comment_with_sends_queued(&app, IG, Comment::new("first", "link")).await;
+    let (hold, worker) = hold_send(&app).await;
+    app.graph.respond(
+        GraphMethod::Post,
+        &format!("/{IG}/messages"),
+        json!({"message_id": "delivered"}),
+    );
+    let deleted = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        lifecycle(&app, &owner, &id, "delete"),
+    )
+    .await
+    .expect("the delete does not wait for Instagram");
+    assert_eq!(deleted.status, 204);
+    // The echo arrives before the send's answer is recorded.
+    let echo = dmchat_test_support::fixtures::echo(
+        IG,
+        dmchat_test_support::fixtures::CONTACT_ID,
+        "delivered",
+        "Here is the guide",
+    );
+    assert_eq!(app.post_webhook(&echo).await.status, 200);
+    app.drain_jobs().await;
+    hold.release();
+    let handled = worker.await.unwrap();
+    assert!(handled.result.is_ok(), "{handled:?}");
+    app.advance(Duration::seconds(5));
+    app.drain_jobs().await;
+    let mut tx = dmchat_db::account::begin(&app.pool, owner.account)
+        .await
+        .unwrap();
+    let events: Vec<(String,)> = sqlx::query_as("SELECT status FROM message_event")
+        .fetch_all(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(events, [("recorded".into(),)]);
+}

@@ -171,7 +171,7 @@ pub async fn mark_sent(
     now: DateTime<Utc>,
 ) -> sqlx::Result<()> {
     sqlx::query(
-        "UPDATE outbound_message SET status = 'sent', platform_message_id = $3, sent_at = $4
+        "UPDATE outbound_message SET status = 'sent', error_reason = NULL, platform_message_id = $3, sent_at = $4
           WHERE account_id = $1 AND id = $2",
     )
     .bind(account_id)
@@ -356,8 +356,7 @@ pub async fn classify_echo(
 /// Withdraws the contact's outbound messages that are still pending, so they
 /// are never delivered: they become `failed` with `error_reason = reason`
 /// (`human_reply`, `superseded`). With `runs_only`, only messages of runs are
-/// withdrawn. A message whose send is in flight holds its row lock; this
-/// waits for it and then leaves it as the send recorded it.
+/// withdrawn. For requests already in flight the reason prevents retries.
 pub async fn withdraw_pending(
     conn: &mut PgConnection,
     account_id: Uuid,
@@ -402,14 +401,13 @@ pub async fn withdraw_pending_of_automation(
 /// Marks not-yet-final outbound messages of Account `$1` failed with reason
 /// `$3`; callers add the scope.
 ///
-/// `sending` is included: a reserved message whose request has not started
-/// is withdrawn before it goes out, and one whose request is in flight holds
-/// its row lock, so this waits for the send to settle and then re-checks
-/// the row. A sent or failed message is left as it is, and a send that
-/// settled back to `pending` (throttled, or the grant awaits a sign-in) is
-/// withdrawn instead of being retried later.
-const WITHDRAW_PENDING: &str = "UPDATE outbound_message SET status = 'failed', error_reason = $3
-          WHERE account_id = $1 AND status IN ('pending', 'sending')";
+/// Withdraw reservations immediately. Once dispatched, leave the message
+/// unsettled for echo matching. A success clears the withdrawal reason,
+/// while a rejection must honor it instead of returning to pending.
+const WITHDRAW_PENDING: &str = "UPDATE outbound_message
+          SET status = CASE WHEN request_started THEN 'sending' ELSE 'failed' END,
+              error_reason = $3
+          WHERE account_id = $1 AND status IN ('pending', 'sending') AND error_reason IS NULL";
 
 /// Stops a run that was just computed but whose effects are not applied
 /// (a loop guard): it is recorded as cancelled with `reason`, whatever status
@@ -454,6 +452,20 @@ pub async fn reserve_send(
     Ok(())
 }
 
+/// Commit the handoff to Graph before releasing the message lock.
+pub async fn start_request(
+    conn: &mut PgConnection,
+    account_id: Uuid,
+    id: Uuid,
+) -> sqlx::Result<()> {
+    sqlx::query("UPDATE outbound_message SET request_started=true WHERE account_id=$1 AND id=$2")
+        .bind(account_id)
+        .bind(id)
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
 /// Allow a rejected grant one sign-in before the message fails permanently.
 pub async fn await_sign_in(
     conn: &mut PgConnection,
@@ -461,7 +473,8 @@ pub async fn await_sign_in(
     id: Uuid,
 ) -> sqlx::Result<()> {
     sqlx::query(
-        "UPDATE outbound_message SET status='pending', sending_job_id=NULL, grant_rejected=true
+        "UPDATE outbound_message SET status=CASE WHEN error_reason IS NULL THEN 'pending' ELSE 'failed' END,
+                request_started=false, sending_job_id=NULL, grant_rejected=true
         WHERE account_id=$1 AND id=$2",
     )
     .bind(account_id)
@@ -480,7 +493,8 @@ pub async fn await_throttle(
     count: i32,
 ) -> sqlx::Result<()> {
     sqlx::query(
-        "UPDATE outbound_message SET status='pending', sending_job_id=NULL,
+        "UPDATE outbound_message SET status=CASE WHEN error_reason IS NULL THEN 'pending' ELSE 'failed' END,
+                request_started=false, sending_job_id=NULL,
                 throttled_since=$3, throttle_count=$4
           WHERE account_id=$1 AND id=$2",
     )
@@ -505,7 +519,8 @@ pub async fn settle_send(
 ) -> sqlx::Result<()> {
     sqlx::query(
         "UPDATE outbound_message
-            SET status = CASE WHEN $4::text IS NULL THEN 'pending' ELSE 'failed' END,
+            SET status = CASE WHEN $4::text IS NULL AND error_reason IS NULL THEN 'pending' ELSE 'failed' END,
+                request_started = false,
                 sending_job_id = NULL,
                 error_reason = coalesce($4, error_reason)
           WHERE account_id=$1 AND id=$2 AND status='sending' AND sending_job_id=$3",
@@ -522,7 +537,8 @@ pub async fn settle_send(
 /// Release only when safe to retry, atomically with retry scheduling.
 pub async fn release_send(conn: &mut PgConnection, account_id: Uuid, id: Uuid) -> sqlx::Result<()> {
     sqlx::query(
-        "UPDATE outbound_message SET status='pending', sending_job_id=NULL
+        "UPDATE outbound_message SET status=CASE WHEN error_reason IS NULL THEN 'pending' ELSE 'failed' END,
+                request_started=false, sending_job_id=NULL
                  WHERE account_id=$1 AND id=$2",
     )
     .bind(account_id)

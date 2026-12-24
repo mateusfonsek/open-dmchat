@@ -1,10 +1,11 @@
 //! Configuration from environment variables (documented in `.env.example`).
 
-use std::time::Duration;
+use std::{num::NonZeroU16, time::Duration};
 
 use anyhow::{Context, Result};
 
 pub const DEFAULT_SEND_INTERVAL: chrono::Duration = chrono::Duration::seconds(5);
+pub const DEFAULT_SEND_BURST: NonZeroU16 = NonZeroU16::new(5).unwrap();
 /// Meta's rate limits use rolling windows of up to an hour.
 pub const DEFAULT_THROTTLE_BUDGET: chrono::Duration = chrono::Duration::hours(1);
 
@@ -14,9 +15,10 @@ pub struct WorkerConfig {
     pub database_url: String,
     /// `WORKER_POLL_INTERVAL_MS`, default 1000: pause when the queue is empty.
     pub poll_interval: Duration,
-    /// `INSTAGRAM_SEND_INTERVAL_MS`, default 5000: pause between sends of
-    /// one Instagram account.
+    /// `INSTAGRAM_SEND_INTERVAL_MS`, default 5000: sustained interval per Instagram account.
     pub send_interval: chrono::Duration,
+    /// `INSTAGRAM_SEND_BURST`, default 5: maximum immediate Graph calls.
+    pub send_burst: NonZeroU16,
     /// `INSTAGRAM_THROTTLE_BUDGET_SECS`, default 3600: how long a throttled
     /// message keeps backing off before it fails.
     pub throttle_budget: chrono::Duration,
@@ -30,6 +32,7 @@ impl std::fmt::Debug for WorkerConfig {
             .field("database_url", &"***")
             .field("poll_interval", &self.poll_interval)
             .field("send_interval", &self.send_interval)
+            .field("send_burst", &self.send_burst)
             .field("throttle_budget", &self.throttle_budget)
             .field("token_key", &"***")
             .finish()
@@ -57,6 +60,11 @@ impl WorkerConfig {
             ),
             None => DEFAULT_SEND_INTERVAL,
         };
+        let send_burst = optional("INSTAGRAM_SEND_BURST")
+            .map(|value| value.parse::<NonZeroU16>())
+            .transpose()
+            .context("INSTAGRAM_SEND_BURST must be an integer from 1 to 65535")?
+            .unwrap_or(DEFAULT_SEND_BURST);
         let throttle_budget = match optional("INSTAGRAM_THROTTLE_BUDGET_SECS") {
             Some(value) => chrono::Duration::seconds(
                 value
@@ -80,6 +88,7 @@ impl WorkerConfig {
             database_url: optional("DATABASE_URL")
                 .context("environment variable DATABASE_URL is required")?,
             send_interval,
+            send_burst,
             throttle_budget,
             poll_interval: Duration::from_millis(poll_ms),
         })

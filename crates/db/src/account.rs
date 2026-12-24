@@ -138,7 +138,24 @@ pub async fn credentials(
     conn: &mut PgConnection,
     account_id: Uuid,
 ) -> sqlx::Result<Option<Credentials>> {
-    sqlx::query_as(
+    locked_credentials(conn, account_id, "FOR SHARE OF c").await
+}
+
+/// A throttled completion will update this row. Take the write lock directly
+/// so concurrent completions never have to upgrade two shared locks.
+pub async fn credentials_for_cooldown(
+    conn: &mut PgConnection,
+    account_id: Uuid,
+) -> sqlx::Result<Option<Credentials>> {
+    locked_credentials(conn, account_id, "FOR NO KEY UPDATE OF c").await
+}
+
+async fn locked_credentials(
+    conn: &mut PgConnection,
+    account_id: Uuid,
+    lock: &str,
+) -> sqlx::Result<Option<Credentials>> {
+    sqlx::query_as(&format!(
         "SELECT c.id AS channel_account_id, c.external_id, b.client_business_id AS business, b.encrypted_token,
                 b.status = 'broken' AS broken,
                 a.status = 'disconnected' OR b.status = 'broken' AS disconnected
@@ -146,8 +163,8 @@ pub async fn credentials(
            JOIN account a ON a.id = c.account_id
            JOIN business_connection b ON b.id = c.business_connection_id
           WHERE c.account_id = $1
-          FOR SHARE OF c",
-    )
+          {lock}",
+    ))
     .bind(account_id)
     .fetch_optional(conn)
     .await
@@ -180,24 +197,23 @@ pub async fn reserve_send_slot(
     account_id: Uuid,
     now: DateTime<Utc>,
     interval: Duration,
+    burst: std::num::NonZeroU16,
 ) -> sqlx::Result<SendSlot> {
-    let app: Option<(DateTime<Utc>,)> =
-        sqlx::query_as("SELECT resume_at FROM app_throttle WHERE resume_at > $1")
-            .bind(now)
+    let app_resume: Option<DateTime<Utc>> =
+        sqlx::query_scalar("SELECT resume_at FROM app_throttle")
             .fetch_optional(&mut *conn)
             .await?;
-    if let Some((resume_at,)) = app {
+    if let Some(resume_at) = app_resume.filter(|at| *at > now) {
         return Ok(SendSlot::Wait(resume_at));
     }
-    let slot: Option<(Option<DateTime<Utc>>, bool)> = sqlx::query_as(
-        "SELECT next_send_at, coalesce(slow_until > $2, false)
+    let slot = sqlx::query_as::<_, (Option<DateTime<Utc>>, Option<DateTime<Utc>>)>(
+        "SELECT next_send_at, slow_until
          FROM channel_account WHERE account_id=$1 FOR UPDATE SKIP LOCKED",
     )
     .bind(account_id)
-    .bind(now)
     .fetch_optional(&mut *conn)
     .await?;
-    let Some((next, slow)) = slot else {
+    let Some((next, slow_until)) = slot else {
         // Skipped rows are invisible here; tell "busy" from "missing".
         let exists: bool =
             sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM channel_account WHERE account_id=$1)")
@@ -213,13 +229,41 @@ pub async fn reserve_send_slot(
     if let Some(at) = next.filter(|at| *at > now) {
         return Ok(SendSlot::Wait(at));
     }
-    let next = now + if slow { interval * 2 } else { interval };
+    // A past next_send_at represents saved intervals. Keep at most burst - 1
+    // in addition to the current slot, and spend exactly one per reservation.
+    // slow_sends advances the account clock to its cooldown boundary. Apply
+    // the app boundary lazily so code 4 needs no update across all Accounts.
+    // The half-speed recovery period earns no burst credit either.
+    let next = if slow_until.is_some_and(|until| until > now) {
+        now + interval * 2
+    } else {
+        let oldest = now - interval * (i32::from(burst.get()) - 1);
+        let available = next.max(app_resume).max(slow_until).unwrap_or(oldest);
+        available.max(oldest) + interval
+    };
     sqlx::query("UPDATE channel_account SET next_send_at=$2 WHERE account_id=$1")
         .bind(account_id)
         .bind(next)
         .execute(conn)
         .await?;
     Ok(SendSlot::Reserved)
+}
+
+/// Recheck committed pauses immediately before dispatch. Normal pacing
+/// (next_send_at) already charged this request and must not block it.
+pub async fn send_pause(
+    conn: &mut PgConnection,
+    account_id: Uuid,
+    now: DateTime<Utc>,
+) -> sqlx::Result<Option<DateTime<Utc>>> {
+    let resume: Option<DateTime<Utc>> = sqlx::query_scalar(
+        "SELECT greatest(send_paused_until, (SELECT resume_at FROM app_throttle))
+           FROM channel_account WHERE account_id=$1",
+    )
+    .bind(account_id)
+    .fetch_one(conn)
+    .await?;
+    Ok(resume.filter(|at| *at > now))
 }
 
 /// The answer of [`reserve_send_slot`].
@@ -243,6 +287,7 @@ pub async fn slow_sends(
 ) -> sqlx::Result<()> {
     sqlx::query(
         "UPDATE channel_account SET next_send_at=greatest(next_send_at,$2),
+                 send_paused_until=greatest(send_paused_until,$2),
                  slow_until=greatest(slow_until,$3) WHERE account_id=$1",
     )
     .bind(account_id)

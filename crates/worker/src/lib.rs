@@ -27,6 +27,7 @@ pub struct WorkerContext {
     pub choose_reply: fn(&[String]) -> Option<&String>,
     pub pool: PgPool,
     pub send_interval: Duration,
+    pub send_burst: std::num::NonZeroU16,
     /// How long a throttled message keeps backing off before it fails.
     pub throttle_budget: Duration,
     pub clock: Arc<dyn Clock>,
@@ -70,6 +71,16 @@ pub async fn schedule_system_jobs(ctx: &WorkerContext) -> Result<()> {
     Ok(())
 }
 
+async fn begin_job(
+    ctx: &WorkerContext,
+    job: &Job,
+) -> sqlx::Result<sqlx::Transaction<'static, sqlx::Postgres>> {
+    match job.account_id {
+        Some(id) => dmchat_db::account::begin(&ctx.pool, id).await,
+        None => ctx.pool.begin().await,
+    }
+}
+
 /// Claims and handles one ready job. Returns `None` when no job is ready.
 ///
 /// Sends first commit a durable reservation before any network I/O.
@@ -81,41 +92,43 @@ pub async fn run_once(ctx: &WorkerContext) -> Result<Option<Handled>> {
     let Some(job) = dmchat_jobs::claim(&ctx.pool, ctx.clock.now(), LEASE).await? else {
         return Ok(None);
     };
-    let mut tx = ctx.pool.begin().await?;
-    if let Some(id) = job.account_id {
-        dmchat_db::account::scope(&mut tx, id).await?;
-    }
-    let handled = if job.kind == dmchat_jobs::kind::SEND_OUTBOUND {
-        match handlers::send_outbound::reserve(ctx, &mut tx, &job).await {
-            Ok(None) => {
-                tx.commit().await?;
-                tx = ctx.pool.begin().await?;
-                if let Some(id) = job.account_id {
-                    dmchat_db::account::scope(&mut tx, id).await?;
+    use dmchat_jobs::kind::{RUN_LOOKUP, SEND_OUTBOUND};
+    use handlers::{Prepared, run_lookup, send_outbound};
+
+    let mut tx = begin_job(ctx, &job).await?;
+    let reserved = match job.kind.as_str() {
+        SEND_OUTBOUND => send_outbound::reserve(ctx, &mut tx, &job).await,
+        RUN_LOOKUP => run_lookup::reserve(ctx, &mut tx, &job).await,
+        _ => handlers::dispatch(ctx, &mut tx, &job).await.map(Some),
+    };
+    let handled = match reserved {
+        Ok(None) => {
+            tx.commit().await?;
+            tx = begin_job(ctx, &job).await?;
+            let prepared = if job.kind == SEND_OUTBOUND {
+                send_outbound::prepare(ctx, &mut tx, &job).await
+            } else {
+                run_lookup::prepare(ctx, &mut tx, &job).await
+            };
+            match prepared {
+                Ok(Prepared::Send(call)) => {
+                    tx.commit().await?;
+                    let answer = send_outbound::call(ctx, &call).await;
+                    tx = begin_job(ctx, &job).await?;
+                    send_outbound::complete(ctx, &mut tx, &job, *call, answer).await
                 }
-                handlers::send_outbound::handle(ctx, &mut tx, &job).await
-            }
-            Ok(Some(outcome)) => Ok(outcome),
-            Err(error) => Err(error),
-        }
-    } else if job.kind == dmchat_jobs::kind::RUN_LOOKUP {
-        // Meta is called with no transaction open (ADR-0004).
-        use handlers::run_lookup::{self, Prepared};
-        match run_lookup::prepare(ctx, &mut tx, &job).await {
-            Ok(Prepared::Call(call)) => {
-                tx.commit().await?;
-                let answer = run_lookup::call(ctx, &call).await;
-                tx = ctx.pool.begin().await?;
-                if let Some(id) = job.account_id {
-                    dmchat_db::account::scope(&mut tx, id).await?;
+                Ok(Prepared::Lookup(call)) => {
+                    tx.commit().await?;
+                    let answer = run_lookup::call(ctx, &call).await;
+                    tx = begin_job(ctx, &job).await?;
+                    run_lookup::complete(ctx, &mut tx, &job, *call, answer).await
                 }
-                run_lookup::complete(ctx, &mut tx, &job, *call, answer).await
+                Ok(Prepared::Done(outcome)) => Ok(outcome),
+                Err(error) => Err(error),
             }
-            Ok(Prepared::Done(outcome)) => Ok(outcome),
-            Err(error) => Err(error),
         }
-    } else {
-        handlers::dispatch(ctx, &mut tx, &job).await
+        Ok(Some(outcome)) => Ok(outcome),
+        Err(error) => Err(error),
     };
     let now = ctx.clock.now();
     let result = match handled {
@@ -149,10 +162,7 @@ pub async fn run_once(ctx: &WorkerContext) -> Result<Option<Handled>> {
         Err(error) => {
             tx.rollback().await?;
             let message = format!("{error:#}");
-            let mut retry = ctx.pool.begin().await?;
-            if let Some(id) = job.account_id {
-                dmchat_db::account::scope(&mut retry, id).await?;
-            }
+            let mut retry = begin_job(ctx, &job).await?;
             let failure = dmchat_jobs::fail(&mut *retry, &job, &message, now).await;
             if job.kind == dmchat_jobs::kind::SEND_OUTBOUND
                 && let Ok(status) = &failure

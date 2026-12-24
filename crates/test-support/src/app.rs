@@ -98,6 +98,7 @@ impl TestApp {
         });
         let worker = WorkerContext {
             choose_reply: |variants| variants.last(),
+            send_burst: dmchat_worker::config::DEFAULT_SEND_BURST,
             send_interval: dmchat_worker::config::DEFAULT_SEND_INTERVAL,
             throttle_budget: dmchat_worker::config::DEFAULT_THROTTLE_BUDGET,
             pool: pool.clone(),
@@ -290,6 +291,12 @@ impl TestApp {
             }
         }
         panic!("job queue did not drain after {MAX_DRAIN_ITERATIONS} jobs: {handled:#?}");
+    }
+
+    /// Use strict spacing in scenarios that need a pending second send.
+    pub fn without_send_burst(mut self) -> Self {
+        self.worker.send_burst = std::num::NonZeroU16::MIN;
+        self
     }
 
     /// The worker context, e.g. to call worker functions directly.
