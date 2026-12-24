@@ -463,3 +463,33 @@ async fn emoji_keywords_trigger_and_exclude_through_the_worker(pool: PgPool) {
         assert_eq!(app.graph.calls().len(), before + 1, "{emoji}");
     }
 }
+
+#[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
+async fn optional_null_answers_behave_like_omitted_answers(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let draft = Draft::new(&app).await;
+    let mut body = form(0);
+    for field in [
+        "exclude_keywords",
+        "include_replies",
+        "welcome_text",
+        "welcome_button_title",
+        "follow_text",
+        "follow_button_title",
+        "public_reply_variants",
+    ] {
+        body["answers"][field] = Value::Null;
+    }
+    draft.publish(&body).await;
+    let before = app.graph.calls().len();
+    deliver(
+        &app,
+        Comment::new("reply", "link").reply_to("root").delivery(IG),
+    )
+    .await;
+    assert_eq!(app.graph.calls().len(), before);
+    deliver(&app, fixtures::comment(IG, "root", "no link")).await;
+    assert_eq!(app.graph.calls().len(), before + 1);
+    body["answers"]["link_text"] = Value::Null;
+    draft.reject(&body, "link_text", "invalid").await;
+}

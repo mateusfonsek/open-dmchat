@@ -387,6 +387,13 @@ impl Template {
         }
     }
 
+    fn toggle_on(&self, toggles: &Toggles, name: &str) -> bool {
+        toggles
+            .get(name)
+            .copied()
+            .unwrap_or_else(|| self.toggles.get(name).is_some_and(|t| t.default))
+    }
+
     /// Check the wire types before interpreting missing values as defaults.
     /// Disabled answers may be empty, but must still round-trip through the form.
     pub fn validate_form(
@@ -405,13 +412,27 @@ impl Template {
                 errors.push(AnswerError::new(name, Problem::Invalid));
             }
         }
+        let TriggerBinding::Comment {
+            exclude_keywords,
+            include_replies,
+            ..
+        } = &self.trigger;
         for (name, value) in answers {
-            match self.answers.get(name) {
-                None => errors.push(AnswerError::new(name, Problem::UnknownAnswer)),
-                Some(spec) if check_shape(spec, value).is_err() || contains_nul(value) => {
-                    errors.push(AnswerError::new(name, Problem::Invalid))
-                }
-                Some(_) => {}
+            let Some(spec) = self.answers.get(name) else {
+                errors.push(AnswerError::new(name, Problem::UnknownAnswer));
+                continue;
+            };
+            // Optional settings use their missing-answer defaults for null.
+            let disabled = spec
+                .enabled_when
+                .as_ref()
+                .is_some_and(|t| !self.toggle_on(&parsed, t));
+            if value.is_null() && (name == exclude_keywords || name == include_replies || disabled)
+            {
+                continue;
+            }
+            if check_shape(spec, value).is_err() || contains_nul(value) {
+                errors.push(AnswerError::new(name, Problem::Invalid));
             }
         }
         if errors.is_empty() {
@@ -629,12 +650,7 @@ pub fn render(
             errors.push(AnswerError::new(name, Problem::UnknownToggle));
         }
     }
-    let on = |name: &str| {
-        toggles
-            .get(name)
-            .copied()
-            .unwrap_or_else(|| template.toggles.get(name).is_some_and(|t| t.default))
-    };
+    let on = |name: &str| template.toggle_on(toggles, name);
     for (name, spec) in &template.toggles {
         if on(name) && spec.requires.iter().any(|r| !on(r)) {
             errors.push(AnswerError::new(name, Problem::Requires));
