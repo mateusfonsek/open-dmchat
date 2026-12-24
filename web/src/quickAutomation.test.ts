@@ -248,3 +248,14 @@ it("allows exclusions that only match longer words or nonadjacent phrases", () =
 		}),
 	).toEqual([]);
 });
+
+it("explains spaces in a link in both languages", () => {
+	const [error] = validate({
+		...valid,
+		link_buttons: [{ title: "Guide", url: "https://example.com/my file.pdf" }],
+	});
+	expect(describeError(error, messages.en.errors)).toContain("without spaces");
+	expect(describeError(error, messages["pt-BR"].errors)).toContain(
+		"sem espaços",
+	);
+});

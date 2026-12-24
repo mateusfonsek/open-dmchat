@@ -213,7 +213,7 @@ it("shows the server's field errors in Brazilian Portuguese", async () => {
 		target: { value: "https://example.com" },
 	});
 	fireEvent.click(screen.getByText("Salvar rascunho"));
-	await screen.findByText("Use um link completo com https://.");
+	await screen.findByText("Use um link completo com https:// e sem espaços.");
 	await waitFor(() => screen.getByText("Alguns campos precisam de atenção."));
 });
 

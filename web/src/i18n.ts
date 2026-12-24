@@ -119,7 +119,7 @@ export const messages = {
 			too_long_bytes: "Too long: at most {limit} bytes.",
 			too_few: "Add at least {limit}.",
 			too_many: "At most {limit}.",
-			invalid_url: "Use a full https:// link.",
+			invalid_url: "Use a full https:// link without spaces.",
 			requires: "Turn on the option this one needs first.",
 		},
 		held: {
@@ -300,7 +300,7 @@ export const messages = {
 			too_long_bytes: "Muito longo: no máximo {limit} bytes.",
 			too_few: "Adicione pelo menos {limit}.",
 			too_many: "No máximo {limit}.",
-			invalid_url: "Use um link completo com https://.",
+			invalid_url: "Use um link completo com https:// e sem espaços.",
 			requires: "Ative antes a opção da qual esta depende.",
 		},
 		held: {
