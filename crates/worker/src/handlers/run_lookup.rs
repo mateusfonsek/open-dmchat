@@ -177,14 +177,16 @@ pub async fn complete(
     // A refused token invalidates only the grant the call used (guarded by
     // its ciphertext). Done before the channel account is locked below:
     // sign-in takes the Business connection, then the channel account.
-    if let Err(GraphError::Api {
-        http_status,
-        code,
-        subcode,
-        ..
-    }) = &answer
-        && send::rejection(*http_status, *code, *subcode) == Rejection::BrokenConnection
-    {
+    let rejection = match &answer {
+        Err(GraphError::Api {
+            http_status,
+            code,
+            subcode,
+            ..
+        }) => Some(send::rejection(*http_status, *code, *subcode)),
+        _ => None,
+    };
+    if rejection == Some(Rejection::BrokenConnection) {
         account::break_connection(conn, account_id, &call.credentials).await?;
     }
     // The answer only counts if the grant that asked is still the Instagram
@@ -192,7 +194,11 @@ pub async fn complete(
     // old token error says nothing about the new grant. Ask again with it.
     // `credentials` keeps the channel account locked until commit, so a
     // sign-in cannot replace the grant before the answer is applied.
-    let current = account::credentials(conn, account_id).await?;
+    let current = if rejection == Some(Rejection::Throttled) {
+        account::credentials_for_cooldown(conn, account_id).await?
+    } else {
+        account::credentials(conn, account_id).await?
+    };
     if !current.is_some_and(|c| same_grant(&c, &call.credentials)) {
         tracing::info!(%account_id, run_id = %payload.run_id, "grant replaced during the lookup: asking again");
         return Ok(Outcome::Postpone(ctx.clock.now()));

@@ -138,7 +138,24 @@ pub async fn credentials(
     conn: &mut PgConnection,
     account_id: Uuid,
 ) -> sqlx::Result<Option<Credentials>> {
-    sqlx::query_as(
+    locked_credentials(conn, account_id, "FOR SHARE OF c").await
+}
+
+/// A throttled completion will update this row. Take the write lock directly
+/// so concurrent completions never have to upgrade two shared locks.
+pub async fn credentials_for_cooldown(
+    conn: &mut PgConnection,
+    account_id: Uuid,
+) -> sqlx::Result<Option<Credentials>> {
+    locked_credentials(conn, account_id, "FOR NO KEY UPDATE OF c").await
+}
+
+async fn locked_credentials(
+    conn: &mut PgConnection,
+    account_id: Uuid,
+    lock: &str,
+) -> sqlx::Result<Option<Credentials>> {
+    sqlx::query_as(&format!(
         "SELECT c.id AS channel_account_id, c.external_id, b.client_business_id AS business, b.encrypted_token,
                 b.status = 'broken' AS broken,
                 a.status = 'disconnected' OR b.status = 'broken' AS disconnected
@@ -146,8 +163,8 @@ pub async fn credentials(
            JOIN account a ON a.id = c.account_id
            JOIN business_connection b ON b.id = c.business_connection_id
           WHERE c.account_id = $1
-          FOR SHARE OF c",
-    )
+          {lock}",
+    ))
     .bind(account_id)
     .fetch_optional(conn)
     .await
