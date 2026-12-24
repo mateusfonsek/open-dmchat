@@ -6,10 +6,8 @@
 //! behind it. Meta is never called while a transaction or lock is held
 //! (ADR-0004):
 //!
-//! 1. [`prepare`], in the claim's transaction: checks that the run still
-//!    waits on this lookup, loads the token and reserves a Graph slot from
-//!    the Instagram account's send limiter (pacing, throttling and app-wide
-//!    cooldowns are shared with sends), then commits;
+//! 1. [`reserve`] checks the run and reserves a Graph slot. After commit,
+//!    [`prepare`] loads the grant and rechecks account and app pauses;
 //! 2. [`call`]: `GET /<IGSID>?fields=is_user_follow_business`, live, never
 //!    cached, with nothing locked;
 //! 3. [`complete`], in a new short transaction: drops the answer and asks
@@ -42,7 +40,7 @@ use serde::Deserialize;
 use sqlx::PgConnection;
 use uuid::Uuid;
 
-use super::{execution, routing, send_outbound::cool_down};
+use super::{Prepared, execution, routing, send_outbound::cool_down};
 use crate::{Outcome, WorkerContext};
 
 /// The Business connection's token was refused (or already was).
@@ -62,12 +60,6 @@ pub struct Call {
     credentials: account::Credentials,
     token: String,
     igsid: String,
-}
-
-pub enum Prepared {
-    Call(Box<Call>),
-    /// Nothing to call: finish the job with this outcome.
-    Done(Outcome),
 }
 
 /// What Instagram answered, as far as the run is concerned.
@@ -91,15 +83,44 @@ fn waits(run: &run::LookupRun, payload: &Payload) -> bool {
         && run.wait_seq == payload.wait_seq
 }
 
-/// Step 1. Runs in the claim's transaction, which the caller commits before
-/// [`call`].
-pub async fn prepare(ctx: &WorkerContext, conn: &mut PgConnection, job: &Job) -> Result<Prepared> {
+/// Reserve only for a run still waiting at this condition.
+pub async fn reserve(
+    ctx: &WorkerContext,
+    conn: &mut PgConnection,
+    job: &Job,
+) -> Result<Option<Outcome>> {
     let (account_id, payload) = payload(job)?;
     let fail = |reason| Answer::Fail(reason);
     match run::lookup_run(conn, account_id, payload.run_id, false).await? {
         Some(run) if waits(&run, &payload) => {}
-        _ => return Ok(Prepared::Done(Outcome::Done)),
+        _ => return Ok(Some(Outcome::Done)),
     }
+    // A lookup is a Graph call like a send: it waits out the same pacing and
+    // cooldowns (#10's limiter) and takes a slot.
+    dmchat_jobs::lock_claim(conn, job).await?;
+    match account::reserve_send_slot(
+        conn,
+        account_id,
+        ctx.clock.now(),
+        ctx.send_interval,
+        ctx.send_burst,
+    )
+    .await?
+    {
+        SendSlot::Reserved => Ok(None),
+        SendSlot::Wait(at) => Ok(Some(Outcome::Postpone(at))),
+        SendSlot::Missing => {
+            let reason = "Account has no channel account";
+            Ok(Some(finish(ctx, conn, job, fail(reason)).await?))
+        }
+    }
+}
+
+/// Load the current grant and recheck both pauses after reserving.
+pub async fn prepare(ctx: &WorkerContext, conn: &mut PgConnection, job: &Job) -> Result<Prepared> {
+    let (account_id, payload) = payload(job)?;
+    let fail = |reason| Answer::Fail(reason);
+    dmchat_jobs::lock_claim(conn, job).await?;
     let Some(credentials) = account::credentials(conn, account_id).await? else {
         let outcome = finish(ctx, conn, job, fail("Account has no channel account")).await?;
         return Ok(Prepared::Done(outcome));
@@ -134,26 +155,10 @@ pub async fn prepare(ctx: &WorkerContext, conn: &mut PgConnection, job: &Job) ->
         let reason = "contact has no identity on this channel account";
         return Ok(Prepared::Done(finish(ctx, conn, job, fail(reason)).await?));
     };
-    // A lookup is a Graph call like a send: it waits out the same pacing and
-    // cooldowns (#10's limiter) and takes a slot.
-    dmchat_jobs::lock_claim(conn, job).await?;
-    match account::reserve_send_slot(
-        conn,
-        account_id,
-        ctx.clock.now(),
-        ctx.send_interval,
-        ctx.send_burst,
-    )
-    .await?
-    {
-        SendSlot::Reserved => {}
-        SendSlot::Wait(at) => return Ok(Prepared::Done(Outcome::Postpone(at))),
-        SendSlot::Missing => {
-            let reason = "Account has no channel account";
-            return Ok(Prepared::Done(finish(ctx, conn, job, fail(reason)).await?));
-        }
+    if let Some(at) = account::send_pause(conn, account_id, ctx.clock.now()).await? {
+        return Ok(Prepared::Done(Outcome::Postpone(at)));
     }
-    Ok(Prepared::Call(Box::new(Call {
+    Ok(Prepared::Lookup(Box::new(Call {
         credentials,
         token,
         igsid,
@@ -174,6 +179,7 @@ pub async fn complete(
     answer: Result<Option<bool>, GraphError>,
 ) -> Result<Outcome> {
     let (account_id, payload) = payload(job)?;
+    dmchat_jobs::lock_claim(conn, job).await?;
     // A refused token invalidates only the grant the call used (guarded by
     // its ciphertext). Done before the channel account is locked below:
     // sign-in takes the Business connection, then the channel account.

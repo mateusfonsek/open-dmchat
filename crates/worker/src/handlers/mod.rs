@@ -20,6 +20,14 @@ use sqlx::PgConnection;
 
 use crate::{Outcome, WorkerContext};
 
+/// A reserved Graph slot is checked again in a short transaction just
+/// before dispatch. Commit that transaction before calling either adapter.
+pub(crate) enum Prepared {
+    Send(Box<send_outbound::Call>),
+    Lookup(Box<run_lookup::Call>),
+    Done(Outcome),
+}
+
 /// Singleton jobs that run forever, scheduled at worker startup.
 pub const PERIODIC: [&str; 1] = [kind::PURGE];
 

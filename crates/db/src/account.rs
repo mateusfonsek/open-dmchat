@@ -249,6 +249,23 @@ pub async fn reserve_send_slot(
     Ok(SendSlot::Reserved)
 }
 
+/// Recheck committed pauses immediately before dispatch. Normal pacing
+/// (next_send_at) already charged this request and must not block it.
+pub async fn send_pause(
+    conn: &mut PgConnection,
+    account_id: Uuid,
+    now: DateTime<Utc>,
+) -> sqlx::Result<Option<DateTime<Utc>>> {
+    let resume: Option<DateTime<Utc>> = sqlx::query_scalar(
+        "SELECT greatest(send_paused_until, (SELECT resume_at FROM app_throttle))
+           FROM channel_account WHERE account_id=$1",
+    )
+    .bind(account_id)
+    .fetch_one(conn)
+    .await?;
+    Ok(resume.filter(|at| *at > now))
+}
+
 /// The answer of [`reserve_send_slot`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SendSlot {
@@ -270,6 +287,7 @@ pub async fn slow_sends(
 ) -> sqlx::Result<()> {
     sqlx::query(
         "UPDATE channel_account SET next_send_at=greatest(next_send_at,$2),
+                 send_paused_until=greatest(send_paused_until,$2),
                  slow_until=greatest(slow_until,$3) WHERE account_id=$1",
     )
     .bind(account_id)
