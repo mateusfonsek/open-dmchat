@@ -593,8 +593,8 @@ fn strings(value: &Value) -> Option<Vec<String>> {
         .collect()
 }
 
-// NUL cannot round-trip through a saved draft, including nested button fields.
-fn contains_nul(value: &Value) -> bool {
+/// Whether any string or key in `value` has a NUL, which Postgres cannot store.
+pub fn contains_nul(value: &Value) -> bool {
     match value {
         Value::String(s) => s.contains('\0'),
         Value::Array(items) => items.iter().any(contains_nul),

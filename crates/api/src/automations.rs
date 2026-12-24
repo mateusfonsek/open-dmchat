@@ -302,7 +302,6 @@ async fn list(
 
 #[derive(Deserialize, TS)]
 #[ts(export, export_to = "../../../web/src/generated/")]
-#[serde(deny_unknown_fields)]
 struct CreateAutomation {
     template_id: String,
     /// Language of the default texts (`en` or `pt-BR`; others fall back to English).
@@ -313,12 +312,15 @@ async fn create(
     State(app): State<AppState>,
     headers: HeaderMap,
     Path(account_id): Path<Uuid>,
-    Json(body): Json<CreateAutomation>,
+    Json(body): Json<Value>,
 ) -> Result<(StatusCode, Json<Automation>), StatusCode> {
     let mut tx = authorize(&app, &headers, account_id).await?;
-    if body.template_id.contains('\0') || body.language.contains('\0') {
+    // Checked after authorization, so a foreign Account is still not found.
+    if template::contains_nul(&body) {
         return Err(StatusCode::UNPROCESSABLE_ENTITY);
     }
+    let body: CreateAutomation =
+        serde_json::from_value(body).map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?;
     let (version, definition) = dmchat_db::template::latest(&mut *tx, &body.template_id)
         .await
         .map_err(db_error)?

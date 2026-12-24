@@ -101,10 +101,23 @@ async fn create_refuses_nul_before_storing_anything(pool: PgPool) {
             "{key}"
         );
     }
+    for malformed in [
+        json!([]),
+        json!({"language":"en"}),
+        json!({"template_id":1,"language":"en"}),
+    ] {
+        let res = app.send_json("POST", &uri, &cookie, &malformed).await;
+        assert_eq!(res.status, 422, "{malformed}");
+    }
     assert_eq!(
         app.with_cookie("GET", &uri, &cookie).await.json(),
         json!([])
     );
+    // Other unknown fields are still ignored.
+    let mut body = valid;
+    body["extra"] = json!(true);
+    let res = app.send_json("POST", &uri, &cookie, &body).await;
+    assert_eq!(res.status, 201);
 }
 
 #[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
