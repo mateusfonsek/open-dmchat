@@ -126,18 +126,18 @@ function error(
 }
 
 /** Mirror Keyword::parse, including whole-word and emoji presentation rules. */
-function keywordKey(raw: string): string | undefined {
+function parseKeyword(raw: string) {
 	const normalized = [...raw.normalize("NFD").replace(/\p{M}/gu, "")]
 		.map((c) => c.toLowerCase())
 		.join("");
 	const words = normalized.match(/[\p{L}\p{N}]+/gu);
-	if (words) return words.join(" ");
+	if (words) return { words: ` ${words.join(" ")} ` };
 	// Strip the presentation selector, whitespace and ASCII punctuation.
 	const symbols = raw.replace(
 		/\uFE0F|[\s\x21-\x2f\x3a-\x40\x5b-\x60\x7b-\x7e]/gu,
 		"",
 	);
-	return /\p{S}|\p{Emoji}|\u20E3/u.test(symbols) ? symbols : undefined;
+	return /\p{S}|\p{Emoji}|\u20E3/u.test(symbols) ? { symbols } : undefined;
 }
 
 /**
@@ -152,16 +152,33 @@ export function validate(
 	if (answers.post_scope === "specific" && !answers.media_id?.trim())
 		errors.push(error("media_id", "required"));
 	if (!answers.keywords.length) errors.push(error("keywords", "required"));
-	const included = new Set<string>();
+	const phrases = new Set<string>();
+	const texts = new Set<string>();
 	answers.keywords.forEach((raw, index) => {
-		const key = keywordKey(raw);
-		if (key) included.add(key);
-		else errors.push(error("keywords", "invalid", { index }));
+		const key = parseKeyword(raw);
+		if (!key) {
+			errors.push(error("keywords", "invalid", { index }));
+			return;
+		}
+		// Spaces delimit whole words. Symbol exclusions search the original
+		// text, including emoji alongside words.
+		if (key.words) phrases.add(key.words);
+		texts.add(raw.replace(/\uFE0F/gu, ""));
 	});
+	const includedWords = [...phrases];
+	const includedTexts = [...texts];
 	answers.exclude_keywords?.forEach((raw, index) => {
-		const key = keywordKey(raw);
-		if (!key) errors.push(error("exclude_keywords", "invalid", { index }));
-		else if (included.has(key))
+		const key = parseKeyword(raw);
+		if (!key) {
+			errors.push(error("exclude_keywords", "invalid", { index }));
+			return;
+		}
+		const { words, symbols } = key;
+		if (
+			words !== undefined
+				? includedWords.some((text) => text.includes(words))
+				: includedTexts.some((text) => text.includes(symbols))
+		)
 			errors.push(error("exclude_keywords", "keyword_conflict", { index }));
 	});
 	if (toggles.public_reply) {

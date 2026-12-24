@@ -210,6 +210,10 @@ it("validates each keyword and compares exclusions by the matching rules", () =>
 		["link", "LÍNK!"],
 		["send link", "Send,\nlink"],
 		["❤️", "❤"],
+		["quero link", "link"],
+		["eu QUÉRO,\nlink agora", "quero link"],
+		["❤️🔥", "🔥"],
+		["link‼️", "‼"],
 	]) {
 		expect(
 			validate({
@@ -234,4 +238,13 @@ it("accepts emoji punctuation and keycaps in both keyword lists", () => {
 		expect(codes({ keywords: [emoji] }), emoji).toEqual([]);
 		expect(codes({ exclude_keywords: [emoji] }), emoji).toEqual([]);
 	}
+});
+
+it("allows exclusions that only match longer words or nonadjacent phrases", () => {
+	expect(
+		codes({
+			keywords: ["linkedin", "send me link"],
+			exclude_keywords: ["send link", "no link", "linked"],
+		}),
+	).toEqual([]);
 });

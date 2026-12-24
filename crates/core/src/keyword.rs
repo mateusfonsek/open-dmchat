@@ -39,7 +39,7 @@ fn strip_presentation(text: &str) -> String {
 }
 
 /// A keyword prepared for matching.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Keyword {
     /// Normalised words, matched as a contiguous sequence of whole words.
     Words(Vec<String>),

@@ -145,8 +145,15 @@ async fn malformed_forms_return_one_error_per_field_and_never_save(pool: PgPool)
         body["answers"][field] = value;
         draft.reject(&body, field, "invalid").await;
     }
-    for (positive, excluded) in [("link", "LÍNK!"), ("send link", "Send,\nlink"), ("❤️", "❤")]
-    {
+    for (positive, excluded) in [
+        ("link", "LÍNK!"),
+        ("send link", "Send,\nlink"),
+        ("❤️", "❤"),
+        ("quero link", "link"),
+        ("eu QUÉRO,\nlink agora", "quero link"),
+        ("❤️🔥", "🔥"),
+        ("link‼️", "‼"),
+    ] {
         let mut body = form(15);
         body["answers"]["keywords"] = json!([positive, "guide"]);
         body["answers"]["exclude_keywords"] = json!(["no", excluded]);
