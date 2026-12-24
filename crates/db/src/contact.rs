@@ -145,3 +145,23 @@ pub async fn pause(
     .await?;
     Ok(())
 }
+
+/// Ends the contact's pause, if any. Returns `false` when the Account has no
+/// such contact.
+///
+/// Safe without the contact's lock (ADR-0004): this and [`pause`] are single
+/// updates of one column, so the row lock puts them in order and the later
+/// one wins. A human reply handled after the resume pauses the contact again.
+pub async fn resume(
+    conn: &mut PgConnection,
+    account_id: Uuid,
+    contact_id: Uuid,
+) -> sqlx::Result<bool> {
+    let updated =
+        sqlx::query("UPDATE contact SET paused_until = NULL WHERE account_id = $1 AND id = $2")
+            .bind(account_id)
+            .bind(contact_id)
+            .execute(conn)
+            .await?;
+    Ok(updated.rows_affected() > 0)
+}

@@ -69,6 +69,13 @@ The automation that answers a contact's message when nothing else matched, at mo
 A contact for whom automations are switched off, typically while a human is replying; their events are only recorded.
 _Avoid_: muted, blocked
 
+**Resume**:
+Ending a contact's pause early, by the owner's choice. It does not replay held events.
+
+**Held event**:
+A comment or tap that would have continued or started a run but was held back, e.g. because the contact is paused or had too many runs in the last hour.
+_Avoid_: blocked event, skipped event
+
 **Human reply**:
 A message the account owner sends to a contact directly from Instagram, outside DMChat. It pauses the contact.
 _Avoid_: manual message, agent reply

@@ -16,7 +16,7 @@ type Props = {
 	onBack: () => void;
 };
 
-function formatTime(timestamp: string, language: Language) {
+export function formatTime(timestamp: string, language: Language) {
 	const date = new Date(timestamp);
 	return Number.isNaN(date.getTime())
 		? ""
@@ -26,7 +26,7 @@ function formatTime(timestamp: string, language: Language) {
 			});
 }
 
-const fill = (text: string, values: Record<string, string | number>) =>
+export const fill = (text: string, values: Record<string, string | number>) =>
 	text.replace(/\{(\w+)\}/g, (_, key) => String(values[key] ?? ""));
 
 /** Why a run was cancelled or failed, readable. */

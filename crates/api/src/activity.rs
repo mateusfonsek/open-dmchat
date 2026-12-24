@@ -111,13 +111,29 @@ struct RunPage {
 }
 
 #[derive(Deserialize)]
-struct PageQuery {
+pub(crate) struct PageQuery {
     cursor: Option<String>,
     limit: Option<i64>,
 }
 
-/// Cursors are opaque to clients: `<started at, µs since epoch>.<run id>`.
-fn encode(cursor: activity::Cursor) -> String {
+impl PageQuery {
+    /// Where the page starts and its size; 400 when either is not valid.
+    pub(crate) fn parse(&self) -> Result<(Option<activity::Cursor>, i64), StatusCode> {
+        let after = match self.cursor.as_deref() {
+            Some(value) => Some(decode(value).ok_or(StatusCode::BAD_REQUEST)?),
+            None => None,
+        };
+        let limit = self.limit.unwrap_or(DEFAULT_PAGE);
+        if !(1..=MAX_PAGE).contains(&limit) {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+        Ok((after, limit))
+    }
+}
+
+/// Cursors are opaque to clients: `<time, µs since epoch>.<id>` of the last
+/// item.
+pub(crate) fn encode(cursor: activity::Cursor) -> String {
     format!("{}.{}", cursor.created_at.timestamp_micros(), cursor.id)
 }
 
@@ -135,14 +151,7 @@ async fn list(
     Path((account_id, id)): Path<(Uuid, Uuid)>,
     Query(query): Query<PageQuery>,
 ) -> Result<Json<RunPage>, StatusCode> {
-    let after = match query.cursor.as_deref() {
-        Some(value) => Some(decode(value).ok_or(StatusCode::BAD_REQUEST)?),
-        None => None,
-    };
-    let limit = query.limit.unwrap_or(DEFAULT_PAGE);
-    if !(1..=MAX_PAGE).contains(&limit) {
-        return Err(StatusCode::BAD_REQUEST);
-    }
+    let (after, limit) = query.parse()?;
     let mut tx = authorize(&app, &headers, account_id).await?;
     automation::find(&mut tx, account_id, id)
         .await

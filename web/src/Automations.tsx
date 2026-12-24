@@ -16,6 +16,7 @@ import { Activity } from "./Activity";
 import type { Automation } from "./generated/Automation";
 import type { FieldError } from "./generated/FieldError";
 import type { MediaItem } from "./generated/MediaItem";
+import { HeldEvents } from "./HeldEvents";
 import type { Language, Texts } from "./i18n";
 import {
 	describe,
@@ -40,6 +41,7 @@ export function Automations({ accountId, t, language }: Props) {
 	const [list, setList] = useState<Automation[]>();
 	const [open, setOpen] = useState<Automation>();
 	const [activity, setActivity] = useState<Automation>();
+	const [held, setHeld] = useState(false);
 	const [failed, setFailed] = useState(false);
 	const [notice, setNotice] = useState<string>();
 	const [posts, setPosts] = useState<MediaItem[]>();
@@ -131,10 +133,30 @@ export function Automations({ accountId, t, language }: Props) {
 			</>
 		);
 	if (activityView) return activityView;
+	if (held)
+		return (
+			<HeldEvents
+				accountId={accountId}
+				onBack={() => setHeld(false)}
+				t={t}
+				language={language}
+			/>
+		);
 	return (
 		<>
 			<div className="heading">
 				<h1>{t.automations}</h1>
+				<button
+					className="activity-link"
+					type="button"
+					onClick={() => {
+						setNotice(undefined);
+						setHeld(true);
+					}}
+				>
+					<History size={17} />
+					{t.held.title}
+				</button>
 				<button className="primary" type="button" onClick={create}>
 					<Plus size={18} />
 					{t.newAutomation}
