@@ -1334,6 +1334,41 @@ async fn a_run_follows_the_version_its_trigger_was_published_with(pool: PgPool) 
 }
 
 #[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
+async fn activation_refuses_a_draft_that_no_longer_matches_its_answers(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let owner = owner(&app, "portfolio", IG).await;
+    let created = create(&app, &owner).await;
+    let id = created["id"].as_str().unwrap();
+    let answers = link_answers(json!({}));
+    let saved = save(&app, &owner, id, &answers).await.json();
+    let revision = saved["revision"].as_i64().unwrap();
+
+    // Simulate drift without changing the revision or making the answers invalid.
+    let mut tx = dmchat_db::account::begin(&app.pool, owner.account)
+        .await
+        .unwrap();
+    let changed = sqlx::query(
+        "UPDATE automation SET draft_flow = '{}'::jsonb WHERE account_id = $1 AND id = $2",
+    )
+    .bind(owner.account)
+    .bind(Uuid::parse_str(id).unwrap())
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    assert_eq!(changed.rows_affected(), 1);
+    tx.commit().await.unwrap();
+
+    assert_eq!(activate(&app, &owner, id, revision).await.status, 409);
+    comment(&app, IG, Comment::new("before-save", "link")).await;
+    assert!(sends(&app, IG).is_empty());
+    let repaired = save(&app, &owner, id, &answers).await.json();
+    let active = activate(&app, &owner, id, repaired["revision"].as_i64().unwrap()).await;
+    assert_eq!(active.json()["live_version"], 1);
+    comment(&app, IG, Comment::new("after-save", "link")).await;
+    assert_eq!(sends(&app, IG).len(), 1);
+}
+
+#[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
 async fn activate_publishes_only_the_revision_it_names(pool: PgPool) {
     let app = TestApp::new(pool).await;
     let owner = owner(&app, "portfolio", IG).await;
