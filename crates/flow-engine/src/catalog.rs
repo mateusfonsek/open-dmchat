@@ -33,6 +33,21 @@ mod tests {
     use super::*;
     use crate::template::{Toggles, render};
 
+    /// Automations are rendered again from the version they were created with,
+    /// so a released file never changes (ADR-0010). To change a template, add
+    /// the next version and its checksum here.
+    #[test]
+    fn released_versions_are_frozen() {
+        use sha2::{Digest, Sha256};
+        const RELEASED: [(&str, &str); 1] = [(
+            include_str!("../../../templates/comment-to-dm-link/v1.json"),
+            "c97a8acdf0b427ba36ef55aaa449dd926874f63b93ee9b50aa597cfdab60045b",
+        )];
+        for (file, checksum) in RELEASED {
+            assert_eq!(hex::encode(Sha256::digest(file)), checksum);
+        }
+    }
+
     #[test]
     fn every_template_file_is_in_the_catalogue_and_passes_the_checks() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../templates");

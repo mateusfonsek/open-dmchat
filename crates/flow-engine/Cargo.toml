@@ -14,5 +14,9 @@ serde.workspace = true
 serde_json.workspace = true
 uuid.workspace = true
 
+[dev-dependencies]
+hex.workspace = true
+sha2.workspace = true
+
 [lints]
 workspace = true

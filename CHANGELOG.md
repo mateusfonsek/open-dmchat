@@ -1,0 +1,17 @@
+# Changelog
+
+## 0.1.0 (2026-12-23)
+
+First release: the comment → DM link Quick Automation, end to end, in private
+mode. Verified against the real Meta API with a second Instagram account.
+
+### Known limits
+
+- Only Instagram accounts added as testers of the deployment's Meta app can sign
+  in. Opening it to anyone needs Meta's App Review, a privacy policy and the
+  data-deletion and deauthorize callbacks, which are not implemented.
+- Not verified against the real API: the error after access is revoked, a public
+  reply to a comment that is itself a reply, and the error codes for a contact
+  who blocked the account and for a closed messaging window (#2).
+- The number of keywords per automation has no limit yet (#39).
+- No Flow Builder, inbox, metrics or other triggers yet.

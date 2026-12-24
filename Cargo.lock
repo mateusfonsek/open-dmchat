@@ -463,8 +463,10 @@ version = "0.1.0"
 dependencies = [
  "dmchat-content",
  "dmchat-core",
+ "hex",
  "serde",
  "serde_json",
+ "sha2",
  "uuid",
 ]
 
