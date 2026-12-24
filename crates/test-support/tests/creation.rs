@@ -82,6 +82,32 @@ impl<'a> Draft<'a> {
 }
 
 #[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
+async fn create_refuses_nul_before_storing_anything(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let (cookie, account) = app.sign_in_account("portfolio", IG).await;
+    let uri = format!("/api/accounts/{account}/automations");
+    let valid = json!({"template_id":"comment-to-dm-link","language":"en"});
+    for (key, value) in [
+        ("template_id", json!("bad\0id")),
+        ("language", json!("en\0")),
+        ("extra", json!([{"nested":"bad\0"}])),
+        ("bad\0key", json!(true)),
+    ] {
+        let mut body = valid.clone();
+        body[key] = value;
+        assert_eq!(
+            app.send_json("POST", &uri, &cookie, &body).await.status,
+            422,
+            "{key}"
+        );
+    }
+    assert_eq!(
+        app.with_cookie("GET", &uri, &cookie).await.json(),
+        json!([])
+    );
+}
+
+#[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
 async fn malformed_forms_return_one_error_per_field_and_never_save(pool: PgPool) {
     let app = TestApp::new(pool).await;
     let draft = Draft::new(&app).await;
@@ -96,6 +122,16 @@ async fn malformed_forms_return_one_error_per_field_and_never_save(pool: PgPool)
         }
     }
     for (field, value) in [
+        ("keywords", json!(["li\0nk"])),
+        ("public_reply_variants", json!(["hi", "ok\0"])),
+        (
+            "link_buttons",
+            json!([{"title":"a\0","url":"https://example.com"}]),
+        ),
+        (
+            "link_buttons",
+            json!([{"title":"a","url":"https://example.com/\0"}]),
+        ),
         ("keywords", json!("link")),
         ("exclude_keywords", json!([true])),
         ("include_replies", json!("false")),
@@ -366,6 +402,8 @@ async fn answer_boundaries_on_save_and_activation(pool: PgPool) {
         "javascript:alert(1)",
         "https://",
         "https://bad host",
+        "https://example.com/a\\b",
+        "https://example.com/a\u{1}b",
         "https:example.com",
         "https:///example.com",
         "https://example.com/a b",

@@ -302,6 +302,7 @@ async fn list(
 
 #[derive(Deserialize, TS)]
 #[ts(export, export_to = "../../../web/src/generated/")]
+#[serde(deny_unknown_fields)]
 struct CreateAutomation {
     template_id: String,
     /// Language of the default texts (`en` or `pt-BR`; others fall back to English).
@@ -315,6 +316,9 @@ async fn create(
     Json(body): Json<CreateAutomation>,
 ) -> Result<(StatusCode, Json<Automation>), StatusCode> {
     let mut tx = authorize(&app, &headers, account_id).await?;
+    if body.template_id.contains('\0') || body.language.contains('\0') {
+        return Err(StatusCode::UNPROCESSABLE_ENTITY);
+    }
     let (version, definition) = dmchat_db::template::latest(&mut *tx, &body.template_id)
         .await
         .map_err(db_error)?
