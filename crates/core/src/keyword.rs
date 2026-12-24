@@ -11,7 +11,7 @@
 //! and "❤️" are the same keyword.
 
 use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
-use unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory};
+use unicode_properties::{GeneralCategoryGroup, UnicodeEmoji, UnicodeGeneralCategory};
 
 /// Lowercases `text` and removes accents (combining marks after canonical
 /// decomposition): "Líñk" becomes "link".
@@ -51,6 +51,21 @@ impl Keyword {
     /// Prepares a keyword as typed by the owner. `None` when it has nothing to
     /// match (empty or only whitespace and punctuation).
     pub fn parse(raw: &str) -> Option<Self> {
+        Self::from_stored(raw).filter(|keyword| match keyword {
+            Self::Words(_) => true,
+            // Some emoji are punctuation. Keycaps retain U+20E3 after
+            // stripping ASCII punctuation and the presentation selector.
+            Self::Symbols(symbols) => symbols.chars().any(|c| {
+                c.general_category_group() == GeneralCategoryGroup::Symbol
+                    || c.is_emoji_char()
+                    || c == '\u{20e3}'
+            }),
+        })
+    }
+
+    // Published triggers predate form validation. Do not silently disable
+    // their keywords or exclusions when tightening the rules for new drafts.
+    fn from_stored(raw: &str) -> Option<Self> {
         let normalized = normalize(raw);
         let words: Vec<String> = words(&normalized).into_iter().map(str::to_owned).collect();
         if !words.is_empty() {
@@ -60,16 +75,7 @@ impl Keyword {
             .chars()
             .filter(|c| !c.is_whitespace() && !c.is_ascii_punctuation())
             .collect();
-        // Keep joiners inside emoji sequences, but never match invisible
-        // formatting or punctuation on its own.
-        if !symbols
-            .chars()
-            .any(|c| c.general_category_group() == GeneralCategoryGroup::Symbol)
-        {
-            None
-        } else {
-            Some(Keyword::Symbols(symbols))
-        }
+        (!symbols.is_empty()).then_some(Keyword::Symbols(symbols))
     }
 
     pub fn matches(&self, text: &str) -> bool {
@@ -90,7 +96,7 @@ impl Keyword {
 pub fn matches_any<S: AsRef<str>>(keywords: &[S], text: &str) -> bool {
     keywords
         .iter()
-        .filter_map(|k| Keyword::parse(k.as_ref()))
+        .filter_map(|k| Keyword::from_stored(k.as_ref()))
         .any(|k| k.matches(text))
 }
 
@@ -141,6 +147,12 @@ mod tests {
 
     #[test]
     fn emoji_keywords_match_exactly_anywhere() {
+        for emoji in ["‼️", "⁉️", "〰️", "〽️", "#️⃣", "*️⃣", "1️⃣", "🏳️‍🌈", "🇧🇷"]
+        {
+            assert!(hit(emoji, emoji), "{emoji}");
+        }
+        // A published trigger still uses the rules under which it was created.
+        assert!(matches_any(&["…"], "wait…"));
         assert!(hit("🔥", "love it🔥"));
         assert!(hit("❤️", "❤"));
         assert!(hit("❤", "so ❤️ this"));

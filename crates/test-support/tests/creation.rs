@@ -428,3 +428,31 @@ async fn answer_boundaries_on_save_and_activation(pool: PgPool) {
     maximum["answers"]["exclude_keywords"] = json!(vec!["stop"; 4096]);
     draft.publish(&maximum).await;
 }
+
+#[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
+async fn emoji_keywords_trigger_and_exclude_through_the_worker(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let draft = Draft::new(&app).await;
+    for (i, emoji) in ["‼️", "⁉️", "〰️", "〽️", "#️⃣", "*️⃣", "1️⃣"]
+        .iter()
+        .enumerate()
+    {
+        let mut body = form(0);
+        body["answers"]["keywords"] = json!([emoji]);
+        body["answers"]["exclude_keywords"] = json!(["🔥"]);
+        draft.publish(&body).await;
+        let before = app.graph.calls().len();
+        let id = format!("emoji-{i}");
+        deliver(&app, fixtures::comment(IG, &id, emoji)).await;
+        assert_eq!(app.graph.calls().len(), before + 1, "{emoji}");
+        body["answers"]["keywords"] = json!(["link"]);
+        body["answers"]["exclude_keywords"] = json!([emoji]);
+        draft.publish(&body).await;
+        deliver(
+            &app,
+            fixtures::comment(IG, &format!("skip-{i}"), &format!("link {emoji}")),
+        )
+        .await;
+        assert_eq!(app.graph.calls().len(), before + 1, "{emoji}");
+    }
+}

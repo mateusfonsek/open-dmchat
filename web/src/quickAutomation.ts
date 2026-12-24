@@ -137,7 +137,7 @@ function keywordKey(raw: string): string | undefined {
 		/\uFE0F|[\s\x21-\x2f\x3a-\x40\x5b-\x60\x7b-\x7e]/gu,
 		"",
 	);
-	return /\p{S}/u.test(symbols) ? symbols : undefined;
+	return /\p{S}|\p{Emoji}|\u20E3/u.test(symbols) ? symbols : undefined;
 }
 
 /**

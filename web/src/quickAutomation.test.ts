@@ -228,3 +228,10 @@ it("validates each keyword and compares exclusions by the matching rules", () =>
 		{ field: "exclude_keywords", index: 0, code: "invalid" },
 	]);
 });
+
+it("accepts emoji punctuation and keycaps in both keyword lists", () => {
+	for (const emoji of ["‼️", "⁉️", "〰️", "〽️", "#️⃣", "*️⃣", "1️⃣", "🏳️‍🌈", "🇧🇷"]) {
+		expect(codes({ keywords: [emoji] }), emoji).toEqual([]);
+		expect(codes({ exclude_keywords: [emoji] }), emoji).toEqual([]);
+	}
+});
