@@ -18,8 +18,14 @@ unless marked **(12-23)**.
 A leaked token therefore stays usable until it is revoked explicitly: neither
 resetting the app secret nor issuing a new token is enough.
 
-DMChat's own sign-in steps after the code exchange (business, accounts, profile,
-subscription) were run against the real API **(12-23)**.
+A complete browser sign-in, with the `/api/auth/callback` redirect URI and the code
+exchange, worked against the real API **(12-23)**. It did not invalidate the
+tokens issued before it. The redirect URI must be registered exactly; otherwise
+Meta stops the sign-in with "URL blocked" and never returns to DMChat.
+
+The whole automation was then run with a second Instagram account **(12-23)**:
+comment, like, public reply, private reply with a button, tap, follow request,
+follow, link.
 
 ## Webhooks
 
@@ -72,9 +78,6 @@ Deliveries arrive while the app is unpublished.
 
 ## Not measured yet
 
-- The code exchange of a sign-in completed in the browser, with the
-  `/api/auth/callback` redirect URI, and whether signing in twice behaves like
-  the dashboard tokens above.
 - The error after the app is removed from the business portfolio (destructive).
 - A public reply to a comment that is itself a reply. DMChat replies to the parent.
 - The codes for a contact who blocked the account and for a closed messaging
