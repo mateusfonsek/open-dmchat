@@ -8,12 +8,25 @@ anywhere that runs a container, Postgres and static files. Licensed under the
 Domain vocabulary lives in [`GLOSSARY.md`](GLOSSARY.md); settled decisions in
 [`docs/adr/`](docs/adr/).
 
-## Release 0 and quick start
+## What it does
 
-Release 0 targets private deployments with tester accounts. Its scope includes
-sign-in and Account switching, a comment-to-DM Quick Automation with keyword
-matching, optional public replies and a follow gate, link buttons and Activity.
-Features are landing incrementally.
+Version 0.1.0 covers one automation, end to end: someone comments a keyword on
+your post and gets your link by direct message.
+
+- Sign in with a professional Instagram account; one sign-in can cover several.
+- React to a post or to any post, with keywords and exclude keywords.
+- Like the comment and reply publicly (optional).
+- Welcome message with a button, and a request to follow first (optional).
+- Link message with one to three buttons.
+- Pause for a contact when you answer by hand, and resume them when you want.
+- Activity: what every run did, and why something was not sent.
+- English and Brazilian Portuguese.
+
+It runs in **private mode**: only Instagram accounts added as testers of your
+own Meta app can sign in. The interface is functional and will be redesigned.
+See the [changelog](CHANGELOG.md) for known limits.
+
+## Quick start
 
 With Docker Compose, a public hostname and ports 80 and 443 available, run
 the following from the checkout. Use the [Meta app guide](docs/meta-app-setup.md)
