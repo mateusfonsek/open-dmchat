@@ -247,8 +247,11 @@ fn settings(pause: i64, steps: i64, runs: i64) -> Value {
 async fn only_the_most_specific_automation_runs(pool: PgPool) {
     let app = TestApp::new(pool).await;
     let owner = owner(&app, "portfolio", IG).await;
-    // The specific-post automation is older than the any-post one.
-    live_automation(&app, &owner, json!({}), "Specific post").await;
+    // Two automations on the same specific post compete before the
+    // newer any-post automations. Only the newest specific one wins.
+    live_automation(&app, &owner, json!({}), "Older specific post").await;
+    app.advance(Duration::minutes(1));
+    live_automation(&app, &owner, json!({}), "Newest specific post").await;
     app.advance(Duration::minutes(1));
     live_automation(
         &app,
@@ -280,7 +283,7 @@ async fn only_the_most_specific_automation_runs(pool: PgPool) {
     app.drain_jobs().await;
 
     let texts: Vec<String> = sends(&app).iter().map(sent_text).collect();
-    assert_eq!(texts, ["Specific post", "Newest any post"]);
+    assert_eq!(texts, ["Newest specific post", "Newest any post"]);
     let runs: Vec<(i64,)> = query(&app, &owner, "SELECT count(*) FROM run").await;
     assert_eq!(runs[0].0, 2);
 }

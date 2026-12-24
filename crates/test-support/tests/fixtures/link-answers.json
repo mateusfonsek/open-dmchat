@@ -1,0 +1,14 @@
+{
+  "post_scope": "specific",
+  "media_id": "8000000000000001",
+  "keywords": ["link"],
+  "exclude_keywords": ["no"],
+  "include_replies": false,
+  "public_reply_variants": ["Sent!"],
+  "welcome_text": "Hi!",
+  "welcome_button_title": "Send it",
+  "follow_text": "Follow us",
+  "follow_button_title": "Done",
+  "link_text": "Here it is",
+  "link_buttons": [{"title": "Open", "url": "https://example.com/guide"}]
+}

@@ -1,3 +1,4 @@
+import answers from "../../crates/test-support/tests/fixtures/link-answers.json";
 import { afterEach, expect, it, vi } from "vitest";
 import {
 	cleanup,
@@ -212,7 +213,7 @@ it("shows the server's field errors in Brazilian Portuguese", async () => {
 		target: { value: "https://example.com" },
 	});
 	fireEvent.click(screen.getByText("Salvar rascunho"));
-	await screen.findByText("Use um link completo com https://.");
+	await screen.findByText("Use um link completo com https:// e sem espaços.");
 	await waitFor(() => screen.getByText("Alguns campos precisam de atenção."));
 });
 
@@ -401,3 +402,131 @@ it("opens each automation's Activity from the list and from the editor", async (
 		screen.queryByText("No runs yet. Matching comments will show up here."),
 	).toBeNull();
 });
+
+it.each(Array.from({ length: 16 }, (_, mask) => mask))(
+	"submits the API fixture for toggle mask %i and locks impossible choices",
+	async (mask) => {
+		const calls = server((method) =>
+			method === "POST" ? json({ ...draft, answers }, 201) : undefined,
+		);
+		const t = messages.en;
+		render(<Automations accountId="acc" t={t} language="en" />);
+		fireEvent.click(await screen.findByText(t.newAutomation));
+		await screen.findByText(post.caption);
+		for (const [index, label] of [
+			t.likeComment,
+			t.publicReply,
+			t.welcomeToggle,
+			t.askToFollowToggle,
+		].entries()) {
+			if (mask & (1 << index)) fireEvent.click(screen.getByLabelText(label));
+		}
+		const welcome = Boolean(mask & 4);
+		expect(
+			(screen.getByLabelText(t.askToFollowToggle) as HTMLInputElement).disabled,
+		).toBe(!welcome);
+		fireEvent.click(screen.getByText("Save draft"));
+		await screen.findByText(t.saved);
+		expect(calls.filter((c) => c.method === "PUT").map((c) => c.body)).toEqual([
+			{
+				answers,
+				toggles: {
+					like_comment: Boolean(mask & 1),
+					public_reply: Boolean(mask & 2),
+					welcome_message: welcome,
+					ask_to_follow: welcome && Boolean(mask & 8),
+				},
+			},
+		]);
+	},
+);
+
+it.each(["en", "pt-BR"] as const)(
+	"places server errors beside the affected fields in %s",
+	async (language) => {
+		const t = messages[language];
+		const toggles = {
+			like_comment: true,
+			public_reply: true,
+			welcome_message: true,
+			ask_to_follow: true,
+		};
+		const fields = [
+			"post_scope",
+			"media_id",
+			"keywords",
+			"exclude_keywords",
+			"include_replies",
+			...Object.keys(toggles),
+			"public_reply_variants",
+			"welcome_text",
+			"welcome_button_title",
+			"follow_text",
+			"follow_button_title",
+			"link_text",
+			"link_buttons",
+		];
+		const errors = fields.map((field) => ({
+			field,
+			index: [
+				"keywords",
+				"exclude_keywords",
+				"public_reply_variants",
+				"link_buttons",
+			].includes(field)
+				? 0
+				: null,
+			part: field === "link_buttons" ? "title" : null,
+			code: field === "exclude_keywords" ? "keyword_conflict" : "invalid",
+			limit: null,
+			unit: null,
+		}));
+		server((method) => {
+			if (method === "POST") return json({ ...draft, answers, toggles }, 201);
+			if (method === "PUT") return json({ errors }, 422);
+		});
+		render(<Automations accountId="acc" t={t} language={language} />);
+		fireEvent.click(await screen.findByText(t.newAutomation));
+		await screen.findByText(post.caption);
+		fireEvent.click(screen.getByText(t.save));
+		await screen.findByText(t.fix);
+		expect(
+			screen.getByLabelText(t.excludeKeywords).parentElement?.textContent,
+		).toContain(t.errors.keyword_conflict);
+		for (const label of [
+			t.keywords,
+			t.welcome,
+			t.welcomeTitle,
+			t.followText,
+			t.followTitle,
+			t.linkText,
+		]) {
+			expect(
+				screen.getByLabelText(label).parentElement?.textContent,
+				label,
+			).toContain(t.errors.invalid);
+		}
+		for (const label of [t.buttonTitle, `${t.variant} 1`]) {
+			expect(
+				screen.getByLabelText(label).closest("label")?.parentElement
+					?.textContent,
+				label,
+			).toContain(t.errors.invalid);
+		}
+		for (const label of [
+			t.likeComment,
+			t.publicReply,
+			t.includeReplies,
+			t.welcomeToggle,
+		]) {
+			expect(screen.getByText(label).textContent).toContain(t.errors.invalid);
+		}
+		expect(
+			screen.getByLabelText(t.specificPost).closest(".choices")
+				?.nextElementSibling?.textContent,
+		).toBe(t.errors.invalid);
+		expect(screen.getAllByText(t.errors.invalid)).toHaveLength(
+			fields.length - 1,
+		);
+	},
+);

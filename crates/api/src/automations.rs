@@ -16,7 +16,7 @@ use dmchat_channel_instagram::media;
 use dmchat_content::Unit;
 use dmchat_core::trigger::PostScope;
 use dmchat_db::automation::{self, CommentTriggerRow, NewAutomation};
-use dmchat_flow_engine::template::{self, AnswerError, Answers, Part, Problem, Template, Toggles};
+use dmchat_flow_engine::template::{self, AnswerError, Answers, Part, Problem, Template};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use ts_rs::TS;
@@ -222,6 +222,8 @@ enum ErrorCode {
     TooMany,
     InvalidUrl,
     UnknownToggle,
+    UnknownAnswer,
+    KeywordConflict,
     Requires,
 }
 
@@ -250,6 +252,8 @@ impl From<AnswerError> for FieldError {
             Problem::TooFew { min } => (ErrorCode::TooFew, n(min), None),
             Problem::TooMany { max } => (ErrorCode::TooMany, n(max), None),
             Problem::InvalidUrl => (ErrorCode::InvalidUrl, None, None),
+            Problem::UnknownAnswer => (ErrorCode::UnknownAnswer, None, None),
+            Problem::KeywordConflict => (ErrorCode::KeywordConflict, None, None),
             Problem::UnknownToggle => (ErrorCode::UnknownToggle, None, None),
             Problem::Requires => (ErrorCode::Requires, None, None),
         };
@@ -308,9 +312,15 @@ async fn create(
     State(app): State<AppState>,
     headers: HeaderMap,
     Path(account_id): Path<Uuid>,
-    Json(body): Json<CreateAutomation>,
+    Json(body): Json<Value>,
 ) -> Result<(StatusCode, Json<Automation>), StatusCode> {
     let mut tx = authorize(&app, &headers, account_id).await?;
+    // Checked after authorization, so a foreign Account is still not found.
+    if template::contains_nul(&body) {
+        return Err(StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    let body: CreateAutomation =
+        serde_json::from_value(body).map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?;
     let (version, definition) = dmchat_db::template::latest(&mut *tx, &body.template_id)
         .await
         .map_err(db_error)?
@@ -364,7 +374,7 @@ async fn detail(
 #[ts(export, export_to = "../../../web/src/generated/")]
 struct SaveAutomation {
     #[ts(type = "Record<string, boolean>")]
-    toggles: Toggles,
+    toggles: serde_json::Map<String, Value>,
     #[ts(type = "Record<string, unknown>")]
     answers: Answers,
 }
@@ -372,11 +382,12 @@ struct SaveAutomation {
 /// Renders the form into a flow and a trigger, or every problem with it.
 fn compile(
     template: &Template,
-    toggles: &Toggles,
+    toggles: &serde_json::Map<String, Value>,
     answers: &Answers,
 ) -> Result<(Value, CommentTriggerRow), Vec<AnswerError>> {
+    let toggles = template.validate_form(toggles, answers)?;
     let trigger = template.comment_trigger(answers);
-    let flow = template::render(template, toggles, answers);
+    let flow = template::render(template, &toggles, answers);
     match (trigger, flow) {
         (Ok(trigger), Ok(flow)) => {
             let (post_scope, media_id) = match trigger.post_scope {
@@ -437,7 +448,7 @@ async fn save(
         Ok(compiled) => compiled,
         Err(errors) => return Ok(invalid(errors)),
     };
-    let toggles = serde_json::to_value(&body.toggles).expect("toggles serialise");
+    let toggles = Value::Object(body.toggles);
     let answers = Value::Object(body.answers);
     automation::save_draft(
         &mut tx,
@@ -486,12 +497,11 @@ async fn activate(
         return Err(StatusCode::CONFLICT);
     }
     let template = load_template(&mut tx, &found).await?;
-    let toggles: Toggles = serde_json::from_value(found.toggles.clone()).unwrap_or_default();
-    let answers = match &found.answers {
-        Value::Object(map) => map.clone(),
-        _ => Answers::new(),
+    let (Some(toggles), Some(answers)) = (found.toggles.as_object(), found.answers.as_object())
+    else {
+        return Err(StatusCode::CONFLICT);
     };
-    let (flow, trigger) = match compile(&template, &toggles, &answers) {
+    let (flow, trigger) = match compile(&template, toggles, answers) {
         Ok(compiled) => compiled,
         Err(errors) => return Ok(invalid(errors)),
     };
@@ -499,6 +509,12 @@ async fn activate(
         // The form must be saved before it is activated, so what goes live is
         // what the owner last saw validated.
         return Err(StatusCode::CONFLICT);
+    }
+    // Under the row lock a retry sees the first publisher's snapshot.
+    // Leave its version and triggers intact, even after an identical save.
+    if !found.has_unpublished_changes {
+        tx.commit().await.map_err(db_error)?;
+        return Ok(Json(Automation::from(found)).into_response());
     }
     automation::publish(&mut tx, account_id, id, &flow, &trigger, app.clock.now())
         .await

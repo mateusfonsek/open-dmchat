@@ -228,6 +228,8 @@ pub enum Problem {
     InvalidUrl,
     /// The template has no toggle with this name.
     UnknownToggle,
+    UnknownAnswer,
+    KeywordConflict,
     /// This toggle is on but needs another toggle that is off.
     Requires,
 }
@@ -370,6 +372,9 @@ impl Template {
                 TriggerError::InvalidKeyword(i) => {
                     AnswerError::new(keywords, Problem::Invalid).at(i)
                 }
+                TriggerError::KeywordConflict(i) => {
+                    AnswerError::new(exclude_keywords, Problem::KeywordConflict).at(i)
+                }
                 TriggerError::InvalidExcludeKeyword(i) => {
                     AnswerError::new(exclude_keywords, Problem::Invalid).at(i)
                 }
@@ -377,6 +382,61 @@ impl Template {
         }
         if errors.is_empty() {
             Ok(trigger)
+        } else {
+            Err(errors)
+        }
+    }
+
+    fn toggle_on(&self, toggles: &Toggles, name: &str) -> bool {
+        toggles
+            .get(name)
+            .copied()
+            .unwrap_or_else(|| self.toggles.get(name).is_some_and(|t| t.default))
+    }
+
+    /// Check the wire types before interpreting missing values as defaults.
+    /// Disabled answers may be empty, but must still round-trip through the form.
+    pub fn validate_form(
+        &self,
+        toggles: &Map<String, Value>,
+        answers: &Answers,
+    ) -> Result<Toggles, Vec<AnswerError>> {
+        let mut errors = Vec::new();
+        let mut parsed = Toggles::new();
+        for (name, value) in toggles {
+            if !self.toggles.contains_key(name) {
+                errors.push(AnswerError::new(name, Problem::UnknownToggle));
+            } else if let Some(on) = value.as_bool() {
+                parsed.insert(name.clone(), on);
+            } else {
+                errors.push(AnswerError::new(name, Problem::Invalid));
+            }
+        }
+        let TriggerBinding::Comment {
+            exclude_keywords,
+            include_replies,
+            ..
+        } = &self.trigger;
+        for (name, value) in answers {
+            let Some(spec) = self.answers.get(name) else {
+                errors.push(AnswerError::new(name, Problem::UnknownAnswer));
+                continue;
+            };
+            // Optional settings use their missing-answer defaults for null.
+            let disabled = spec
+                .enabled_when
+                .as_ref()
+                .is_some_and(|t| !self.toggle_on(&parsed, t));
+            if value.is_null() && (name == exclude_keywords || name == include_replies || disabled)
+            {
+                continue;
+            }
+            if check_shape(spec, value).is_err() || contains_nul(value) {
+                errors.push(AnswerError::new(name, Problem::Invalid));
+            }
+        }
+        if errors.is_empty() {
+            Ok(parsed)
         } else {
             Err(errors)
         }
@@ -533,6 +593,18 @@ fn strings(value: &Value) -> Option<Vec<String>> {
         .collect()
 }
 
+/// Whether any string or key in `value` has a NUL, which Postgres cannot store.
+pub fn contains_nul(value: &Value) -> bool {
+    match value {
+        Value::String(s) => s.contains('\0'),
+        Value::Array(items) => items.iter().any(contains_nul),
+        Value::Object(fields) => fields
+            .iter()
+            .any(|(key, v)| key.contains('\0') || contains_nul(v)),
+        _ => false,
+    }
+}
+
 /// Checks that a value has the answer's shape (not its content limits).
 fn check_shape(spec: &AnswerSpec, value: &Value) -> Result<(), &'static str> {
     let ok = match spec.kind {
@@ -578,12 +650,7 @@ pub fn render(
             errors.push(AnswerError::new(name, Problem::UnknownToggle));
         }
     }
-    let on = |name: &str| {
-        toggles
-            .get(name)
-            .copied()
-            .unwrap_or_else(|| template.toggles.get(name).is_some_and(|t| t.default))
-    };
+    let on = |name: &str| template.toggle_on(toggles, name);
     for (name, spec) in &template.toggles {
         if on(name) && spec.requires.iter().any(|r| !on(r)) {
             errors.push(AnswerError::new(name, Problem::Requires));

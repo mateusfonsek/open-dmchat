@@ -49,6 +49,8 @@ pub enum TriggerError {
     InvalidKeyword(usize),
     /// The exclude keyword at this index has nothing to match.
     InvalidExcludeKeyword(usize),
+    /// A keyword would always be excluded.
+    KeywordConflict(usize),
     /// A specific-post scope without a media id.
     MissingMedia,
 }
@@ -65,14 +67,36 @@ impl CommentTrigger {
         if self.keywords.is_empty() {
             errors.push(TriggerError::NoKeywords);
         }
+        // Narrow phrase checks to keywords containing the first word.
+        // Always let the routing matcher decide, including for mixed emoji and text.
+        let mut by_word = std::collections::HashMap::<String, Vec<&str>>::new();
+        let mut included = std::collections::HashSet::new();
         for (index, raw) in self.keywords.iter().enumerate() {
-            if Keyword::parse(raw).is_none() {
+            let Some(keyword) = Keyword::parse(raw) else {
                 errors.push(TriggerError::InvalidKeyword(index));
+                continue;
+            };
+            if included.insert(raw.as_str())
+                && let Keyword::Words(words) = keyword
+            {
+                for word in words.into_iter().collect::<std::collections::HashSet<_>>() {
+                    by_word.entry(word).or_default().push(raw);
+                }
             }
         }
         for (index, raw) in self.exclude_keywords.iter().enumerate() {
-            if Keyword::parse(raw).is_none() {
+            let Some(excluded) = Keyword::parse(raw) else {
                 errors.push(TriggerError::InvalidExcludeKeyword(index));
+                continue;
+            };
+            let conflict = match &excluded {
+                Keyword::Words(words) => by_word
+                    .get(&words[0])
+                    .is_some_and(|candidates| candidates.iter().any(|text| excluded.matches(text))),
+                Keyword::Symbols(_) => included.iter().any(|text| excluded.matches(text)),
+            };
+            if conflict {
+                errors.push(TriggerError::KeywordConflict(index));
             }
         }
         if errors.is_empty() {

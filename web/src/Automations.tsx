@@ -465,6 +465,7 @@ function Editor({
 						</label>
 					))}
 				</div>
+				<Errors errors={errorsFor(errors, "post_scope")} t={t} />
 				{answers.post_scope === "specific" && (
 					<>
 						{posts === undefined ? (
@@ -558,6 +559,7 @@ function Editor({
 							onChange={(e) => change({ include_replies: e.target.checked })}
 						/>
 						{t.includeReplies}
+						<Errors errors={errorsFor(errors, "include_replies")} t={t} />
 					</label>
 				</div>
 			</fieldset>
@@ -576,6 +578,7 @@ function Editor({
 								}}
 							/>
 							{name === "like_comment" ? t.likeComment : t.publicReply}
+							<Errors errors={errorsFor(errors, name)} t={t} />
 						</label>
 					))}
 				</div>
@@ -664,6 +667,7 @@ function Editor({
 							}}
 						/>
 						{t.welcomeToggle}
+						<Errors errors={errorsFor(errors, "welcome_message")} t={t} />
 					</label>
 				</div>
 				{toggles.welcome_message && (
@@ -775,10 +779,7 @@ function Editor({
 								{chars(answers.follow_button_title ?? "")}/
 								{LIMITS.buttonTitleChars}
 							</small>
-							<Errors
-								errors={errorsFor(errors, "follow_button_title")}
-								t={t}
-							/>
+							<Errors errors={errorsFor(errors, "follow_button_title")} t={t} />
 						</div>
 					</>
 				)}
