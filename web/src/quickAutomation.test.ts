@@ -247,6 +247,9 @@ it("allows exclusions that only match longer words or nonadjacent phrases", () =
 			exclude_keywords: ["send link", "no link", "linked"],
 		}),
 	).toEqual([]);
+	// Letter emoji are part of a word, as in the server's matcher.
+	expect(codes({ keywords: ["🅰b"], exclude_keywords: ["b"] })).toEqual([]);
+	expect(codes({ keywords: ["🅰️"], exclude_keywords: ["Ⓜ️"] })).toEqual([]);
 });
 
 it("explains spaces in a link in both languages", () => {

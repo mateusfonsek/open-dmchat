@@ -130,7 +130,7 @@ function parseKeyword(raw: string) {
 	const normalized = [...raw.normalize("NFD").replace(/\p{M}/gu, "")]
 		.map((c) => c.toLowerCase())
 		.join("");
-	const words = normalized.match(/[\p{L}\p{N}]+/gu);
+	const words = normalized.match(/[\p{Alphabetic}\p{N}]+/gu);
 	if (words) return { words: ` ${words.join(" ")} ` };
 	// Strip the presentation selector, whitespace and ASCII punctuation.
 	const symbols = raw.replace(

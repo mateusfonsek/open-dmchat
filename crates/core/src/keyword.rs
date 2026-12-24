@@ -151,6 +151,9 @@ mod tests {
         {
             assert!(hit(emoji, emoji), "{emoji}");
         }
+        // Letter emoji are alphabetic, so they are words and join adjacent letters.
+        assert!(hit("🅰️", "blood 🅰"));
+        assert!(!hit("b", "🅰b"));
         // A published trigger still uses the rules under which it was created.
         assert!(matches_any(&["…"], "wait…"));
         assert!(hit("🔥", "love it🔥"));
