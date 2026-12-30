@@ -8,6 +8,8 @@
 - Held events open on the contacts paused now, leave the list after 30 days and
   can be cleared, which also erases the comments’ text (#45). **The first hourly
   cleanup after upgrading applies to events that are already older than that.**
+- A session is renewed while DMChat is used, and ends after 30 days without use
+  instead of 30 days after signing in.
 - Automations can be named (#41). The migration adds one nullable column.
 
 ## 0.1.0 (2026-12-23)

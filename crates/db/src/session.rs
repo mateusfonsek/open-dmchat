@@ -109,6 +109,28 @@ pub async fn grants(
     Ok(ids)
 }
 
+/// Moves a valid session's end to `expires`, if it now ends before `due`.
+/// Returns whether it moved. An expired session is never brought back.
+pub async fn renew(
+    pool: &PgPool,
+    id: Uuid,
+    now: DateTime<Utc>,
+    due: DateTime<Utc>,
+    expires: DateTime<Utc>,
+) -> sqlx::Result<bool> {
+    let renewed = sqlx::query(
+        "UPDATE session SET expires_at = $4
+          WHERE id_hash = sha256($1) AND expires_at > $2 AND expires_at < $3",
+    )
+    .bind(id.to_string().as_bytes())
+    .bind(now)
+    .bind(due)
+    .bind(expires)
+    .execute(pool)
+    .await?;
+    Ok(renewed.rows_affected() == 1)
+}
+
 pub async fn sign_out(pool: &PgPool, id: Uuid) -> sqlx::Result<()> {
     sqlx::query("DELETE FROM session WHERE id_hash=sha256($1)")
         .bind(id.to_string().as_bytes())
