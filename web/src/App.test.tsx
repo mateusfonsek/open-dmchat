@@ -5,6 +5,7 @@ import {
 	screen,
 	fireEvent,
 	waitFor,
+	within,
 } from "@testing-library/react";
 import { App } from "./App";
 
@@ -80,6 +81,20 @@ it("defaults to English and offers Brazilian Portuguese", async () => {
 	expect(localStorage.getItem("language")).toBe("pt-BR");
 });
 
+it("plays the keyword a visitor chooses", async () => {
+	load(null);
+	const demo = within(
+		await screen.findByRole("region", { name: "How it works" }),
+	);
+	demo.getByText("Open the guide");
+	fireEvent.click(demo.getByRole("button", { name: "recipe" }));
+	demo.getByText("See the recipe");
+	expect(demo.queryByText("Open the guide")).toBeNull();
+	await waitFor(() =>
+		expect(document.querySelector(".demo-comment.shown")).toBeTruthy(),
+	);
+});
+
 it("says when sign-in did not finish", async () => {
 	history.replaceState(null, "", "/?signin=failed");
 	load(null);
@@ -107,7 +122,7 @@ it("picks, switches, shows the reconnection banner and signs out", async () => {
 	screen.getByText("Sign in again");
 	expect(localStorage.getItem("account")).toBe("2");
 	fireEvent.click(screen.getByText("Sign out"));
-	await screen.findByText("Sign in to DMChat");
+	await screen.findByText("Continue with Meta");
 	expect(fetch).toHaveBeenCalledWith("/api/auth/logout", { method: "POST" });
 	expect(localStorage.getItem("account")).toBeNull();
 });

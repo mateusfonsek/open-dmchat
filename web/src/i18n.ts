@@ -137,13 +137,36 @@ export const messages = {
 			noPost: "No post chosen yet",
 			anyPost: "Any of your posts",
 		},
-		sample: {
+		demo: {
+			title: "How it works",
 			account: "yourshop",
-			comment: "guide, please!",
-			reply: "Sent it to your DMs!",
-			message: "Here’s the guide you asked for.",
-			button: "Open the guide",
+			person: "ana",
+			reply: "Just sent it to you!",
+			direct: "New direct message",
+			invite: "Tap a word",
+			scenes: [
+				{
+					keyword: "guide",
+					caption:
+						"7 days in the mountains. Comment “guide” and I’ll send you the route.",
+					message: "Here’s the full route, with maps and costs.",
+					button: "Open the guide",
+				},
+				{
+					keyword: "recipe",
+					caption: "Bread that works on the first try. Comment “recipe”.",
+					message: "The recipe is yours. Good baking!",
+					button: "See the recipe",
+				},
+				{
+					keyword: "dates",
+					caption: "January bookings are open. Comment “dates”.",
+					message: "These are the days still free. Pick yours.",
+					button: "Book a time",
+				},
+			],
 		},
+		headline: "They comment. It’s sent.",
 		pause: {
 			label: "Pause automations for",
 			unit: "hours",
@@ -166,11 +189,10 @@ export const messages = {
 			"They stop automations that run away. The defaults suit almost everyone.",
 		language: "Language",
 		loading: "Loading…",
-		title: "Sign in to DMChat",
 		intro:
-			"Turn Instagram comments into direct messages with your professional account.",
+			"Choose a keyword. Everyone who comments it on your post gets your link by direct message.",
 		requirement:
-			"You’ll need a Meta business portfolio. You can create one during sign-in.",
+			"Requires a Meta business portfolio. You can create one as you sign in.",
 		enter: "Continue with Meta",
 		again: "Sign in again",
 		out: "Sign out",
@@ -440,13 +462,36 @@ export const messages = {
 			noPost: "Nenhum post escolhido",
 			anyPost: "Qualquer um dos seus posts",
 		},
-		sample: {
+		demo: {
+			title: "Como funciona",
 			account: "sualoja",
-			comment: "quero o guia!",
-			reply: "Te mandei no direct!",
-			message: "Aqui está o guia que você pediu.",
-			button: "Abrir o guia",
+			person: "ana",
+			reply: "Acabei de te mandar!",
+			direct: "Nova mensagem direta",
+			invite: "Toque em uma palavra",
+			scenes: [
+				{
+					keyword: "guia",
+					caption:
+						"7 dias na montanha. Comente “guia” e eu te mando o roteiro.",
+					message: "Aqui está o roteiro completo, com mapas e custos.",
+					button: "Abrir o guia",
+				},
+				{
+					keyword: "receita",
+					caption: "O pão que dá certo de primeira. Comente “receita”.",
+					message: "A receita é sua. Bom pão!",
+					button: "Ver a receita",
+				},
+				{
+					keyword: "agenda",
+					caption: "Agenda de janeiro aberta. Comente “agenda”.",
+					message: "Estes são os dias livres. Escolha o seu.",
+					button: "Marcar horário",
+				},
+			],
 		},
+		headline: "Comentou, recebeu o link.",
 		pause: {
 			label: "Pausar automações por",
 			unit: "horas",
@@ -469,11 +514,10 @@ export const messages = {
 			"Interrompem automações descontroladas. Os valores padrão servem para quase todo mundo.",
 		language: "Idioma",
 		loading: "Carregando…",
-		title: "Entrar no DMChat",
 		intro:
-			"Transforme comentários do Instagram em mensagens diretas com sua conta profissional.",
+			"Escolha uma palavra-chave. Quem comentar no seu post recebe seu link por mensagem direta.",
 		requirement:
-			"Você precisa de um portfólio empresarial da Meta. É possível criar um ao entrar.",
+			"Requer um portfólio empresarial da Meta. Você pode criar um ao entrar.",
 		enter: "Continuar com a Meta",
 		again: "Entrar novamente",
 		out: "Sair",

@@ -1,44 +1,14 @@
 import { useEffect, useRef, useState } from "react";
-import {
-	BriefcaseBusiness,
-	ChevronRight,
-	CircleAlert,
-	MessageCircleMore,
-} from "lucide-react";
+import { ChevronRight, CircleAlert, MessageCircleMore } from "lucide-react";
 import { Automations } from "./Automations";
 import type { Account } from "./generated/Account";
 import { HeldEvents } from "./HeldEvents";
-import { initialLanguage, messages, type Language, type Texts } from "./i18n";
-import { SampleConversation } from "./Preview";
+import { initialLanguage, messages, type Language } from "./i18n";
 import { navigate, paths, useRoute } from "./router";
 import { Settings } from "./Settings";
+import { SignIn } from "./SignIn";
 import { LanguageSelect, Shell, useHeldCount } from "./Shell";
 import { Avatar, LoadError, type Notice, Toast } from "./ui";
-
-function SignIn({ t, failed }: { t: Texts; failed: boolean }) {
-	return (
-		<section className="login">
-			<div className="login-copy">
-				<h1>{t.title}</h1>
-				<p>{t.intro}</p>
-				{failed && (
-					<div className="callout bad" role="alert">
-						<CircleAlert aria-hidden="true" />
-						<p>{t.authError}</p>
-					</div>
-				)}
-				<a className="btn primary large" href="/api/auth/start">
-					{t.enter}
-				</a>
-				<p className="login-note">
-					<BriefcaseBusiness aria-hidden="true" />
-					{t.requirement}
-				</p>
-			</div>
-			<SampleConversation t={t} />
-		</section>
-	);
-}
 
 export function App() {
 	const route = useRoute();
@@ -140,6 +110,16 @@ export function App() {
 				)}
 			</div>
 		);
+	if (!accounts)
+		return (
+			<SignIn
+				failed={authError}
+				language={
+					<LanguageSelect language={language} onChange={changeLanguage} t={t} />
+				}
+				t={t}
+			/>
+		);
 	if (!active || route.name === "accounts")
 		return (
 			<div className="outside">
@@ -149,41 +129,35 @@ export function App() {
 						DMChat
 					</span>
 					<LanguageSelect language={language} onChange={changeLanguage} t={t} />
-					{accounts && (
-						<button className="btn quiet" onClick={signOut} type="button">
-							{t.out}
-						</button>
-					)}
+					<button className="btn quiet" onClick={signOut} type="button">
+						{t.out}
+					</button>
 				</header>
 				<main>
-					{!accounts ? (
-						<SignIn failed={authError} t={t} />
-					) : (
-						<section className="picker">
-							<h1>{accounts.length ? t.choose : t.empty}</h1>
-							{accounts.length ? (
-								<ul>
-									{accounts.map((a) => (
-										<li key={a.id}>
-											<button onClick={() => select(a.id)} type="button">
-												<Avatar picture={a.picture} username={a.username} />
-												<strong>@{a.username}</strong>
-												{a.disconnected && <small>{t.disconnectedShort}</small>}
-												<ChevronRight aria-hidden="true" />
-											</button>
-										</li>
-									))}
-								</ul>
-							) : (
-								<>
-									<p>{t.help}</p>
-									<a className="btn primary large" href="/api/auth/start">
-										{t.again}
-									</a>
-								</>
-							)}
-						</section>
-					)}
+					<section className="picker">
+						<h1>{accounts.length ? t.choose : t.empty}</h1>
+						{accounts.length ? (
+							<ul>
+								{accounts.map((a) => (
+									<li key={a.id}>
+										<button onClick={() => select(a.id)} type="button">
+											<Avatar picture={a.picture} username={a.username} />
+											<strong>@{a.username}</strong>
+											{a.disconnected && <small>{t.disconnectedShort}</small>}
+											<ChevronRight aria-hidden="true" />
+										</button>
+									</li>
+								))}
+							</ul>
+						) : (
+							<>
+								<p>{t.help}</p>
+								<a className="btn primary large" href="/api/auth/start">
+									{t.again}
+								</a>
+							</>
+						)}
+					</section>
 				</main>
 				{toast}
 			</div>
@@ -191,7 +165,7 @@ export function App() {
 	return (
 		<Shell
 			account={active}
-			accounts={accounts ?? []}
+			accounts={accounts}
 			held={held.label}
 			language={language}
 			onLanguage={changeLanguage}

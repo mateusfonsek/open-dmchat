@@ -661,6 +661,7 @@ small.error {
 }
 .language select {
 	appearance: none;
+	field-sizing: content;
 	flex: 1;
 	min-width: 0;
 	border: 0;
@@ -1636,42 +1637,367 @@ small.error {
 	place-items: center;
 	padding: 24px 24px 12vh;
 }
-.login {
+/* The one screen that sells: one centred axis, with the product at work under
+   the words. The page takes the light of the post being shown. */
+.sign-in {
 	display: grid;
-	grid-template-columns: minmax(0, 1fr) 340px;
-	align-items: center;
-	gap: 72px;
-	width: 100%;
-	max-width: 880px;
+	grid-template-rows: auto 1fr;
+	min-height: 100dvh;
+	background: #fff6eb;
+	transition: background-color 0.6s;
 }
-.login h1 {
-	font-size: 32px;
-	letter-spacing: -0.025em;
-	line-height: 1.15;
+.sign-in:has(.scene-1) {
+	background: #f0f6ec;
+}
+.sign-in:has(.scene-2) {
+	background: #fdf1f3;
+}
+.sign-in > header {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+	padding: 20px clamp(16px, 3vw, 40px);
+}
+.sign-in .brand {
+	font-size: 17px;
+}
+.sign-in .brand svg {
+	width: 24px;
+	height: 24px;
+}
+.sign-in .language {
+	width: auto;
+	min-width: 0;
+}
+.sign-in main {
+	display: grid;
+	align-content: center;
+	justify-items: center;
+	padding: 24px 24px 56px;
+	text-align: center;
+}
+.sign-in h1 {
+	max-width: 16em;
+	font-size: clamp(42px, 5.4vw, 72px);
+	font-weight: 600;
+	line-height: 1.02;
+	letter-spacing: -0.03em;
+	text-wrap: balance;
+	overflow-wrap: normal;
+}
+.sign-in-intro {
+	max-width: 27em;
+	margin: 20px 0 28px;
+	color: var(--ink-2);
+	font-size: 18px;
+	line-height: 1.45;
+	letter-spacing: -0.01em;
 	text-wrap: balance;
 }
-.login-copy > p {
-	max-width: 44ch;
-	margin: 12px 0 28px;
-	color: var(--ink-2);
+.sign-in .callout {
+	margin-bottom: 20px;
+	text-align: left;
+}
+.sign-in .btn {
+	min-height: 52px;
+	padding-inline: 30px;
+	border-radius: 99px;
 	font-size: 16px;
 }
-.login-copy .callout {
-	margin-bottom: 20px;
-}
-.login-copy .login-note {
-	display: flex;
-	gap: 10px;
-	margin: 24px 0 0;
+.sign-in-note {
+	margin-top: 14px;
+	color: var(--ink-2);
 	font-size: 13px;
+	text-wrap: balance;
 }
-.sample {
+.demo {
+	container-type: inline-size;
+	width: 100%;
+	max-width: 1000px;
+	margin-top: clamp(36px, 6vh, 64px);
+	text-align: left;
+}
+.demo-scene {
 	display: grid;
-	gap: 12px;
-	padding: 24px 20px;
-	border: 1px solid var(--line);
+	gap: 16px;
+	width: min(360px, 100%);
+	margin-inline: auto;
+}
+.demo-post {
+	border-radius: 22px;
+	background: var(--surface);
+	overflow: hidden;
+	box-shadow: 0 30px 60px -32px rgb(70 40 20 / 0.45);
+}
+.demo-post > svg {
+	display: block;
+	width: 100%;
+	height: auto;
+	aspect-ratio: 8 / 5;
+	animation: demo-art 0.35s cubic-bezier(0.16, 1, 0.3, 1);
+}
+.demo-author {
+	display: flex;
+	align-items: center;
+	gap: 9px;
+	padding: 11px 16px;
+	font-size: 14px;
+	font-weight: 600;
+}
+.demo-author span {
+	display: grid;
+	place-items: center;
+	width: 26px;
+	height: 26px;
+	border-radius: 50%;
+	background: #ffc94d;
+	font-size: 12px;
+}
+.demo-caption {
+	min-height: 68px;
+	padding: 12px 16px 14px;
+	font-size: 14px;
+	line-height: 1.45;
+}
+.demo-thread {
+	display: grid;
+	justify-items: start;
+	gap: 8px;
+}
+.demo-comment {
+	position: relative;
+	max-width: 100%;
+	padding: 10px 16px;
+	border-radius: 20px 20px 20px 5px;
+	background: var(--surface);
+	font-size: 15px;
+	line-height: 1.4;
+	box-shadow: 0 12px 24px -16px rgb(70 40 20 / 0.5);
+}
+.demo-comment.own {
+	justify-self: end;
+	border-radius: 20px 20px 5px 20px;
+	background: var(--accent);
+	color: #fff;
+}
+.demo-comment svg {
+	position: absolute;
+	right: -10px;
+	bottom: -8px;
+	z-index: 1;
+	width: 26px;
+	height: 26px;
+	padding: 6px;
+	border-radius: 50%;
+	background: #dc2626;
+	color: #fff;
+	fill: currentColor;
+	transform: scale(0);
+	transition: transform 0.35s cubic-bezier(0.2, 1.4, 0.4, 1);
+}
+.demo-comment svg.shown {
+	transform: none;
+}
+.demo-dm {
+	position: relative;
+	justify-self: stretch;
+	margin-top: 4px;
+	padding: 14px 16px 16px;
 	border-radius: 20px;
 	background: var(--surface);
+	box-shadow: 0 30px 60px -32px rgb(70 40 20 / 0.45);
+}
+.demo-dm-head {
+	display: flex;
+	align-items: center;
+	gap: 7px;
+	margin-bottom: 8px;
+	color: var(--accent);
+	font-size: 13px;
+	font-weight: 600;
+}
+.demo-dm-head svg {
+	width: 15px;
+	height: 15px;
+}
+.demo-dm-body p {
+	min-height: 2lh;
+	font-size: 15px;
+	line-height: 1.4;
+}
+.demo-dm-body span {
+	display: block;
+	margin-top: 12px;
+	padding: 9px;
+	border-radius: 10px;
+	background: var(--accent);
+	color: #fff;
+	font-weight: 600;
+	text-align: center;
+}
+.demo-comment,
+.demo-dm {
+	opacity: 0;
+	transform: translateY(14px) scale(0.94);
+	transform-origin: 0 100%;
+}
+.demo-comment.own {
+	transform-origin: 100% 100%;
+}
+.demo-dm-body {
+	opacity: 0;
+}
+:is(.demo-comment, .demo-dm).shown {
+	opacity: 1;
+	transform: none;
+	transition:
+		opacity 0.2s,
+		transform 0.4s cubic-bezier(0.16, 1, 0.3, 1);
+}
+.demo-dm-body.shown {
+	opacity: 1;
+	transition: opacity 0.25s;
+}
+.demo-typing {
+	position: absolute;
+	top: 52px;
+	left: 16px;
+	display: flex;
+	gap: 5px;
+}
+.demo-typing i {
+	width: 8px;
+	height: 8px;
+	border-radius: 50%;
+	background: #a1a1aa;
+	animation: demo-dot 0.9s infinite ease-in-out;
+}
+.demo-typing i:nth-child(2) {
+	animation-delay: 0.12s;
+}
+.demo-typing i:nth-child(3) {
+	animation-delay: 0.24s;
+}
+@keyframes demo-dot {
+	40% {
+		transform: translateY(-5px);
+	}
+}
+@keyframes demo-art {
+	from {
+		clip-path: inset(0 0 100% 0);
+	}
+}
+.demo-keywords {
+	display: grid;
+	grid-template-columns: repeat(3, minmax(0, 1fr));
+	gap: 10px;
+}
+.demo-keywords legend {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	margin-bottom: 14px;
+	font-size: 15px;
+	font-weight: 600;
+	white-space: nowrap;
+}
+.demo-keywords legend svg {
+	color: var(--accent);
+}
+.demo-keywords button {
+	position: relative;
+	display: grid;
+	gap: 7px;
+	padding: 7px 7px 9px;
+	border-radius: 16px;
+	background: var(--surface);
+	font-size: 15px;
+	font-weight: 600;
+	text-align: center;
+	box-shadow:
+		0 0 0 1px rgb(70 40 20 / 0.08),
+		0 10px 20px -14px rgb(70 40 20 / 0.5);
+	transition:
+		transform 0.2s cubic-bezier(0.16, 1, 0.3, 1),
+		box-shadow 0.2s;
+}
+.demo-keywords button svg {
+	width: 100%;
+	height: 48px;
+	border-radius: 10px;
+}
+.demo-keywords button:hover {
+	transform: translateY(-2px);
+	box-shadow:
+		0 0 0 1px rgb(70 40 20 / 0.12),
+		0 18px 26px -16px rgb(70 40 20 / 0.6);
+}
+.demo-keywords button:active {
+	transform: scale(0.97);
+}
+.demo-keywords button[aria-pressed="true"] {
+	box-shadow: 0 0 0 2px var(--accent);
+}
+@container (min-width: 700px) {
+	.demo-scene {
+		grid-template-columns: minmax(0, 1fr) min(340px, 36cqw) minmax(0, 1fr);
+		align-items: center;
+		gap: clamp(20px, 4.6cqw, 48px);
+		width: 100%;
+	}
+	.demo-keywords {
+		grid-template-columns: minmax(0, 1fr);
+		justify-self: end;
+		width: min(210px, 100%);
+	}
+	.demo-keywords button {
+		grid-template-columns: auto 1fr;
+		align-items: center;
+		gap: 12px;
+		padding: 7px;
+		text-align: left;
+	}
+	.demo-keywords button svg {
+		width: 46px;
+		height: 42px;
+	}
+}
+/* Once the first run ends, the words not tried yet ask for a tap. */
+.inviting .demo-keywords button:not([aria-pressed="true"])::after {
+	content: "";
+	position: absolute;
+	inset: 0;
+	border-radius: 16px;
+	border: 2px solid var(--accent);
+	opacity: 0;
+	pointer-events: none;
+	animation: demo-ring 1.8s 0.4s 4 ease-out;
+}
+.inviting .demo-keywords button:nth-of-type(3)::after {
+	animation-delay: 0.7s;
+}
+.inviting .demo-keywords legend svg {
+	animation: demo-tap 1.8s 0.4s 4 ease-in-out;
+}
+@keyframes demo-ring {
+	0% {
+		opacity: 0.8;
+	}
+	60%,
+	100% {
+		opacity: 0;
+		transform: scale(1.08, 1.28);
+	}
+}
+@keyframes demo-tap {
+	20% {
+		transform: translateY(4px) scale(0.88);
+	}
+	40% {
+		transform: none;
+	}
 }
 .picker {
 	width: 100%;
@@ -2099,17 +2425,21 @@ small.error {
 	.outside main {
 		padding: 12px 20px 40px;
 	}
-	.login {
-		grid-template-columns: minmax(0, 1fr);
-		gap: 36px;
-		max-width: 440px;
+	.sign-in > header {
+		padding-block: 10px;
 	}
-	.login h1 {
-		font-size: 28px;
+	.sign-in main {
+		align-content: start;
+		padding: 32px 16px 40px;
 	}
-	.login-copy .btn {
-		width: 100%;
+	.sign-in-intro {
+		margin: 16px 0 24px;
+		font-size: 17px;
 	}
+	.sign-in .btn {
+		width: min(100%, 360px);
+	}
+
 }
 
 @media (prefers-reduced-motion: reduce) {

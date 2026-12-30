@@ -268,20 +268,3 @@ export function Preview({
 		</section>
 	);
 }
-
-/** What DMChat does, shown on the sign-in screen. */
-export function SampleConversation({ t }: { t: Texts }) {
-	const s = t.sample;
-	return (
-		<div aria-hidden="true" className="sample">
-			<Comment liked name={t.preview.person} person={<Person />}>
-				{s.comment}
-			</Comment>
-			<Comment name={s.account} person={<Avatar username={s.account} />} reply>
-				{s.reply}
-			</Comment>
-			<p className="aside">{t.preview.direct}</p>
-			<Bubble buttons={[s.button]} missing="" text={s.message} />
-		</div>
-	);
-}
