@@ -1,0 +1,74 @@
+# Publishes the container images of a version when its tag is pushed.
+name: Release images
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  IMAGE: ghcr.io/${{ github.repository }}
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-latest }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Name the images
+        run: |
+          version=$(python3 scripts/check-version.py "$GITHUB_REF_NAME")
+          {
+            echo "VERSION=$version"
+            echo "DMCHAT_VERSION=$version-${{ matrix.arch }}"
+            # Registry names are lower case.
+            echo "DMCHAT_IMAGE=$(echo "$IMAGE" | tr '[:upper:]' '[:lower:]')"
+          } >> "$GITHUB_ENV"
+      - name: Sign in to the registry
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+      - name: Never overwrite a published version
+        run: |
+          if docker manifest inspect "$DMCHAT_IMAGE:$VERSION" >/dev/null 2>&1; then
+            echo "$VERSION is already published" && exit 1
+          fi
+      - name: Build
+        run: |
+          build() {
+            docker build \
+              --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+              --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+              --label "org.opencontainers.image.version=$VERSION" \
+              --label org.opencontainers.image.licenses=AGPL-3.0-or-later "$@" .
+          }
+          build -t "$DMCHAT_IMAGE:$DMCHAT_VERSION"
+          build -t "$DMCHAT_IMAGE-proxy:$DMCHAT_VERSION" --target proxy
+      - name: Exercise the images as an installation would
+        run: sh scripts/test-self-host.sh
+      - name: Push
+        run: |
+          docker push "$DMCHAT_IMAGE:$DMCHAT_VERSION"
+          docker push "$DMCHAT_IMAGE-proxy:$DMCHAT_VERSION"
+
+  # One name for both processors, only once both passed.
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Sign in to the registry
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+      - name: Publish the version
+        run: |
+          image=$(echo "$IMAGE" | tr '[:upper:]' '[:lower:]')
+          version=${GITHUB_REF_NAME#v}
+          # The proxy first: the app's tag marks the version as published.
+          for name in "$image-proxy" "$image"; do
+            docker buildx imagetools create -t "$name:$version" \
+              "$name:$version-amd64" "$name:$version-arm64"
+          done

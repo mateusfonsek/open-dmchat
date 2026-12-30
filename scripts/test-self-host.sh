@@ -1,6 +1,8 @@
 #!/bin/sh
+# Starts the self-hosted stack and exercises it. Builds the images from this
+# checkout, or tests the ones named by DMCHAT_IMAGE and DMCHAT_VERSION.
 set -eu
-export COMPOSE_FILE=compose.self-host.yml COMPOSE_PROJECT_NAME=dmchat-smoke-$$
+export COMPOSE_PROJECT_NAME=dmchat-smoke-$$
 export PUBLIC_URL=https://localhost META_APP_ID=synthetic META_LOGIN_CONFIG_ID=synthetic
 for name in APP_DB_PASSWORD MIGRATOR_DB_PASSWORD POSTGRES_PASSWORD META_APP_SECRET WEBHOOK_VERIFY_TOKEN TOKEN_ENCRYPTION_KEY; do
     export "$name=$(openssl rand -hex 32)"
@@ -11,14 +13,23 @@ compose() {
 }
 
 cleanup() {
-    compose down -v --rmi local
-    # Some Compose versions keep explicitly tagged images.
-    if docker image inspect "$COMPOSE_PROJECT_NAME-app" >/dev/null 2>&1; then
-        docker image rm "$COMPOSE_PROJECT_NAME-app"
+    compose down -v
+    if [ -n "${folder:-}" ]; then
+        rm -r "$folder"
+    else
+        docker image rm "$COMPOSE_PROJECT_NAME-app" "$COMPOSE_PROJECT_NAME-proxy"
     fi
 }
 trap cleanup EXIT
-compose build
+if [ -n "${DMCHAT_VERSION:-}" ]; then
+    # Like an installation: a folder with nothing but the Compose file.
+    folder=$(mktemp -d)
+    cp compose.self-host.yml "$folder/compose.yml"
+    cd "$folder"
+else
+    export COMPOSE_FILE=compose.self-host.yml:compose.build.yml
+    compose build
+fi
 # Docker can assign HTTP directly. Pick HTTPS after the build because the
 # API and Caddy both need its port in PUBLIC_URL before they start.
 export PROXY_HTTP_PORT=0

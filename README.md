@@ -10,7 +10,7 @@ Domain vocabulary lives in [`GLOSSARY.md`](GLOSSARY.md); settled decisions in
 
 ## What it does
 
-Version 0.2.0 covers one automation, end to end: someone comments a keyword on
+Version 0.2.1 covers one automation, end to end: someone comments a keyword on
 your post and gets your link by direct message.
 
 - Sign in with a professional Instagram account; one sign-in can cover several.
@@ -29,18 +29,14 @@ own Meta app can sign in. See the [changelog](CHANGELOG.md) for known limits.
 
 ## Quick start
 
-With Docker Compose, a public hostname and ports 80 and 443 available, run
-the following from the checkout. Use the [Meta app guide](docs/meta-app-setup.md)
-to obtain the app settings and the [self-hosting guide](docs/self-hosting.md)
-for key generation and the environment reference.
+On a server with Docker, a public hostname and ports 80 and 443 open, an
+installation is one Compose file and one settings file. The images are
+ready-made, so nothing is compiled there.
 
-```sh
-umask 077
-cp -n .env.self-host.example .env.self-host  # first install only, fill in all values
-docker compose --env-file .env.self-host -f compose.self-host.yml up -d --build --wait
-```
+1. Create your own Meta app with the [Meta app guide](docs/meta-app-setup.md).
+2. Follow the [self-hosting guide](docs/self-hosting.md): download the two
+   files, fill in the settings and run `docker compose up -d --wait`.
 
-Open your HTTPS origin and finish webhook verification before signing in.
 The default `docker-compose.yml` runs only the development database.
 
 ## Development

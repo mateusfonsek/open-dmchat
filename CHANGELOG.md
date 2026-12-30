@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.1 (2026-12-30)
+
+Ready-made container images, for amd64 and arm64. DMChat itself is unchanged.
+
+- An installation is now one Compose file and one settings file: nothing is
+  compiled on the server (#50).
+- `compose.self-host.yml` uses the published images. To keep building from a
+  checkout, add `-f compose.build.yml` to the command.
+- Needs Docker Compose v2.23.1 or newer.
+
 ## 0.2.0 (2026-12-30)
 
 A new interface, and less to clean up and sign in to.

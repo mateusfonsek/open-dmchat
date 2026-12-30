@@ -1,0 +1,19 @@
+# Builds the images from this checkout instead of downloading them. Use it on
+# top of compose.self-host.yml, and pass --build after changing the code.
+services:
+  migrate:
+    image: ${COMPOSE_PROJECT_NAME}-app
+    build: .
+    pull_policy: never
+  api:
+    image: ${COMPOSE_PROJECT_NAME}-app
+    pull_policy: never
+  worker:
+    image: ${COMPOSE_PROJECT_NAME}-app
+    pull_policy: never
+  proxy:
+    image: ${COMPOSE_PROJECT_NAME}-proxy
+    build:
+      context: .
+      target: proxy
+    pull_policy: never

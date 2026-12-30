@@ -1,3 +1,6 @@
+# Runs DMChat from its published images. This file and a filled-in .env are all
+# a server needs: see docs/self-hosting.md. To build from a checkout instead,
+# add compose.build.yml.
 name: dmchat
 
 services:
@@ -11,7 +14,9 @@ services:
       APP_DB_PASSWORD: ${APP_DB_PASSWORD:?required}
     volumes:
       - database:/var/lib/postgresql/data
-      - ./scripts/self-host-role.sql:/docker-entrypoint-initdb.d/role.sql:ro
+    configs:
+      - source: roles
+        target: /docker-entrypoint-initdb.d/role.sql
     healthcheck:
       test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "dmchat"]
       interval: 2s
@@ -21,9 +26,7 @@ services:
   # Applies pending migrations as the schema owner, then exits. api and
   # worker start only after it succeeded and connect as the runtime role.
   migrate:
-    image: ${COMPOSE_PROJECT_NAME}-app
-    build: .
-    pull_policy: never
+    image: &app ${DMCHAT_IMAGE:-ghcr.io/mateusfonsek/open-dmchat}:${DMCHAT_VERSION:-0.2.1}
     restart: "no"
     depends_on:
       postgres:
@@ -34,8 +37,7 @@ services:
       RUST_LOG: ${RUST_LOG:-info}
 
   api:
-    image: ${COMPOSE_PROJECT_NAME}-app
-    pull_policy: never
+    image: *app
     restart: unless-stopped
     depends_on:
       migrate:
@@ -52,8 +54,7 @@ services:
       WEBHOOK_VERIFY_TOKEN: ${WEBHOOK_VERIFY_TOKEN:?required}
 
   worker:
-    image: ${COMPOSE_PROJECT_NAME}-app
-    pull_policy: never
+    image: *app
     restart: unless-stopped
     depends_on:
       migrate:
@@ -68,9 +69,7 @@ services:
       TOKEN_ENCRYPTION_KEY: ${TOKEN_ENCRYPTION_KEY:?required}
 
   proxy:
-    build:
-      context: .
-      target: proxy
+    image: ${DMCHAT_IMAGE:-ghcr.io/mateusfonsek/open-dmchat}-proxy:${DMCHAT_VERSION:-0.2.1}
     restart: unless-stopped
     depends_on: [api]
     environment:
@@ -85,3 +84,17 @@ services:
 volumes:
   database:
   certificates:
+
+configs:
+  roles:
+    content: |
+      -- Runs once on an empty Postgres volume.
+      -- dmchat_migrator owns the schema and runs migrations (`migrate` command).
+      -- dmchat_app is the runtime role of api and worker: the migrations grant it
+      -- row access only, so it cannot alter tables or switch RLS off.
+      \getenv migrator_password MIGRATOR_DB_PASSWORD
+      \getenv app_password APP_DB_PASSWORD
+      CREATE ROLE dmchat_migrator LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB PASSWORD :'migrator_password';
+      CREATE ROLE dmchat_app LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB PASSWORD :'app_password';
+      ALTER DATABASE dmchat OWNER TO dmchat_migrator;
+      REVOKE CREATE ON SCHEMA public FROM PUBLIC;

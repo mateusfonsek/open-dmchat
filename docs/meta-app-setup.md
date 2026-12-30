@@ -53,7 +53,8 @@ affected Business connection. Existing tokens keep their previous grants.
 
 ## 3. Connect webhooks
 
-Generate a private random `WEBHOOK_VERIFY_TOKEN` and [start DMChat](self-hosting.md).
+Your `WEBHOOK_VERIFY_TOKEN` is the random value in your settings file. DMChat
+has to be [running](self-hosting.md) before this step.
 Check that `https://app.example.com/healthz` returns `ok` before verifying.
 
 In Webhooks, select **Instagram** and enter
@@ -81,7 +82,7 @@ Send a message from another Instagram account. Compare the result before
 and after the message without printing any personal data.
 
 ```sh
-docker compose --env-file .env.self-host -f compose.self-host.yml exec postgres psql -U dmchat_app -d dmchat -c 'SELECT count(*) FROM raw_event'
+docker compose exec postgres psql -U dmchat_app -d dmchat -c 'SELECT count(*) FROM raw_event'
 ```
 
 If sign-in fails, check the exact redirect URI, tester acceptance and
