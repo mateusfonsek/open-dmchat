@@ -995,3 +995,93 @@ async fn the_echo_of_a_send_in_flight_while_its_automation_is_deleted_is_ours(po
         .unwrap();
     assert_eq!(events, [("recorded".into(),)]);
 }
+
+async fn rename(app: &TestApp, owner: &Owner, id: &str, name: &Value) -> TestResponse {
+    app.send_json(
+        "PATCH",
+        &owner.uri(&format!("/automations/{id}")),
+        &owner.cookie,
+        &json!({ "name": name }),
+    )
+    .await
+}
+
+#[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
+async fn renaming_is_independent_of_the_form_and_of_what_is_live(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let owner = owner(&app, "portfolio", IG).await;
+
+    // A draft whose form was never completed can already be named.
+    let created = app
+        .send_json(
+            "POST",
+            &owner.uri("/automations"),
+            &owner.cookie,
+            &json!({"template_id": "comment-to-dm-link", "language": "en"}),
+        )
+        .await
+        .json();
+    assert_eq!(created["name"], Value::Null);
+    let draft = created["id"].as_str().unwrap();
+    let named = rename(&app, &owner, draft, &json!("  Travel guide ")).await;
+    assert_eq!(named.status, 200, "{}", named.text());
+    assert_eq!(named.json()["name"], "Travel guide");
+    assert_eq!(named.json()["draft_saved"], false);
+
+    // On a live automation it is not a change to publish, and a publish
+    // prepared before the rename still goes through.
+    let id = live_automation(&app, &owner, "link", "https://example.com/old").await;
+    let named = rename(&app, &owner, &id, &json!("Recipe")).await.json();
+    assert_eq!(named["has_unpublished_changes"], false);
+    let saved = save(&app, &owner, &id, &answers("link", "https://example.com/n")).await;
+    assert_eq!(saved["name"], "Recipe");
+    rename(&app, &owner, &id, &json!("Bread recipe")).await;
+    let published = publish(&app, &owner, &id, &saved["revision"]).await;
+    assert_eq!(published["name"], "Bread recipe");
+
+    // Blank clears it.
+    let cleared = rename(&app, &owner, &id, &json!("   ")).await;
+    assert_eq!(cleared.status, 200, "{}", cleared.text());
+    assert_eq!(cleared.json()["name"], Value::Null);
+}
+
+#[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
+async fn an_invalid_name_or_a_foreign_account_changes_nothing(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let owner_a = owner(&app, "portfolio-a", IG).await;
+    let owner_b = owner(&app, "portfolio-b", OTHER_IG).await;
+    let id = live_automation(&app, &owner_a, "link", "https://example.com/a").await;
+
+    // The limit counts characters, not bytes.
+    let longest = "ç".repeat(80);
+    assert_eq!(
+        rename(&app, &owner_a, &id, &json!(longest)).await.status,
+        200
+    );
+    for invalid in [json!("a".repeat(81)), json!("a\u{0}b"), json!("a\nb")] {
+        assert_eq!(rename(&app, &owner_a, &id, &invalid).await.status, 422);
+    }
+    let missing = app
+        .send_json(
+            "PATCH",
+            &owner_a.uri(&format!("/automations/{id}")),
+            &owner_a.cookie,
+            &json!({}),
+        )
+        .await;
+    assert_eq!(missing.status, 422);
+    assert_eq!(
+        rename(&app, &owner_b, &id, &json!("Mine")).await.status,
+        404
+    );
+    let foreign = app
+        .send_json(
+            "PATCH",
+            &owner_a.uri(&format!("/automations/{id}")),
+            &owner_b.cookie,
+            &json!({"name": "Mine"}),
+        )
+        .await;
+    assert_eq!(foreign.status, 404);
+    assert_eq!(detail(&app, &owner_a, &id).await.json()["name"], longest);
+}

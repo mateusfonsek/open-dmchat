@@ -2,7 +2,11 @@
 import type { AutomationStatus } from "./AutomationStatus";
 import type { PostScopeKind } from "./PostScopeKind";
 
-export type Automation = { id: string, status: AutomationStatus, template_id: string, template_version: number, toggles: Record<string, boolean>, answers: Record<string, unknown>, 
+export type Automation = { id: string, 
+/**
+ * The owner's label for it, if named.
+ */
+name: string | null, status: AutomationStatus, template_id: string, template_version: number, toggles: Record<string, boolean>, answers: Record<string, unknown>, 
 /**
  * Number of the live flow version, once activated.
  */

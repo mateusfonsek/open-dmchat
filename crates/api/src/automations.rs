@@ -30,13 +30,16 @@ use crate::{
 /// Posts offered by the picker.
 const RECENT_MEDIA: u32 = 25;
 
+/// Longest automation name, in characters; the table enforces it too.
+const MAX_NAME_CHARS: usize = 80;
+
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/accounts/{account_id}/media", get(recent_media))
         .route("/accounts/{account_id}/automations", get(list).post(create))
         .route(
             "/accounts/{account_id}/automations/{id}",
-            get(detail).put(save).delete(remove),
+            get(detail).put(save).patch(rename).delete(remove),
         )
         .route(
             "/accounts/{account_id}/automations/{id}/activate",
@@ -136,6 +139,8 @@ enum PostScopeKind {
 #[ts(export, export_to = "../../../web/src/generated/")]
 struct Automation {
     id: Uuid,
+    /// The owner's label for it, if named.
+    name: Option<String>,
     status: AutomationStatus,
     template_id: String,
     template_version: i32,
@@ -164,6 +169,7 @@ impl From<automation::Automation> for Automation {
     fn from(a: automation::Automation) -> Self {
         Self {
             id: a.id,
+            name: a.name,
             status: match a.status.as_str() {
                 "active" => AutomationStatus::Active,
                 "inactive" => AutomationStatus::Inactive,
@@ -467,6 +473,37 @@ async fn save(
         .ok_or(StatusCode::NOT_FOUND)?;
     tx.commit().await.map_err(db_error)?;
     Ok(Json(Automation::from(saved)).into_response())
+}
+
+#[derive(Deserialize, TS)]
+#[ts(export, export_to = "../../../web/src/generated/")]
+struct RenameAutomation {
+    /// Blank clears the name.
+    name: String,
+}
+
+/// Names an automation. The name is a label outside the form, so it applies
+/// at once: nothing to publish, and the form may still be incomplete.
+async fn rename(
+    State(app): State<AppState>,
+    headers: HeaderMap,
+    Path((account_id, id)): Path<(Uuid, Uuid)>,
+    Json(body): Json<RenameAutomation>,
+) -> Result<Json<Automation>, StatusCode> {
+    let mut tx = authorize(&app, &headers, account_id).await?;
+    let name = Some(body.name.trim()).filter(|n| !n.is_empty());
+    if name.is_some_and(|n| n.chars().count() > MAX_NAME_CHARS || n.contains(char::is_control)) {
+        return Err(StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    automation::rename(&mut tx, account_id, id, name, app.clock.now())
+        .await
+        .map_err(db_error)?;
+    let renamed = automation::find(&mut tx, account_id, id)
+        .await
+        .map_err(db_error)?
+        .ok_or(StatusCode::NOT_FOUND)?;
+    tx.commit().await.map_err(db_error)?;
+    Ok(Json(renamed.into()))
 }
 
 /// Publishes the saved form: a new flow version becomes live together with
