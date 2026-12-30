@@ -1660,6 +1660,22 @@ small.error {
 	place-items: center;
 	padding: 24px 24px 12vh;
 }
+/* Only in the demo build. */
+.demo-note {
+	position: fixed;
+	z-index: 30;
+	right: 12px;
+	bottom: 12px;
+	padding: 5px 14px;
+	border-radius: 99px;
+	background: #ffc94d;
+	color: var(--ink);
+	font-size: 12px;
+	font-weight: 600;
+	white-space: nowrap;
+	pointer-events: none;
+}
+
 /* The one screen that sells: one centred axis, with the product at work under
    the words. The page takes the light of the post being shown. */
 .sign-in {
@@ -2102,6 +2118,13 @@ small.error {
 @media (max-width: 760px) {
 	:root {
 		--nav: calc(60px + env(safe-area-inset-bottom));
+	}
+	.demo-note {
+		right: auto;
+		bottom: calc(var(--nav) + 26px);
+		left: 12px;
+		max-width: 45vw;
+		white-space: normal;
 	}
 	.input,
 	.search input,

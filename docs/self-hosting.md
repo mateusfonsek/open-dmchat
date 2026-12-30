@@ -238,7 +238,7 @@ without use, and OAuth state expires after 10 minutes.
 
 ## Local development with any HTTPS tunnel
 
-Follow the [development instructions](../README.md#development) for the
+Follow the [development instructions](development.md) for the
 local Postgres database. Vite proxies `/api` during ordinary UI development.
 To test both the redirect and webhooks, expose a single local reverse proxy
 through the tunnel. For example, build the static files as above and run

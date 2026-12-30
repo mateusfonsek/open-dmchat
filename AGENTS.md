@@ -14,7 +14,9 @@ is GitHub issue #1; each ticket is a sub-issue of it.
 - Everything written in the repo (code, comments, docs, commits, issues, PRs) is
   in **English**. Use the glossary's terms; never its `_Avoid_` synonyms.
 - **Never name competitor products** anywhere in the repo, issues or PRs.
-  Describe behaviour on its own merits.
+  Describe behaviour on its own merits. The only exceptions are the GitHub
+  description and topics, and one line of each README, because people search for
+  an alternative by name.
 - **Never name or target a hosting provider.** DMChat ships a container image
   (`api` + `worker` entrypoints), needs Postgres and serves a static front end.
   No provider-specific config files. Use `example.com` in examples.

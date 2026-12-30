@@ -1,126 +1,107 @@
-# DMChat
+<p align="center">
+  <img src="docs/assets/hero.webp" alt="DMChat’s mascot, a speech bubble with eyes, sees the comment “guide, please!”, hops, and delivers a direct message with the link." width="100%">
+</p>
 
-Open-source, multi-tenant Instagram DM automation: comments, messages and
-button taps start automations that reply on the owner's behalf. Self-hostable
-anywhere that runs a container, Postgres and static files. Licensed under the
-[AGPL-3.0](LICENSE).
+<h1 align="center">DMChat</h1>
 
-Domain vocabulary lives in [`GLOSSARY.md`](GLOSSARY.md); settled decisions in
-[`docs/adr/`](docs/adr/).
+<p align="center">
+  <strong>They comment. It’s sent.</strong><br>
+  Someone comments your keyword on Instagram and gets your link by direct message.<br>
+  Open source, small, and running on your own server.
+</p>
 
-## What it does
+<p align="center">
+  <a href="https://github.com/mateusfonsek/open-dmchat/releases"><img src="https://img.shields.io/github/v/release/mateusfonsek/open-dmchat?style=flat-square&color=18181b&label=release" alt="Latest release"></a>
+  <a href="https://github.com/mateusfonsek/open-dmchat/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/mateusfonsek/open-dmchat/ci.yml?branch=main&style=flat-square&color=18181b&label=tests" alt="Test status"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/mateusfonsek/open-dmchat?style=flat-square&color=18181b" alt="AGPL-3.0 license"></a>
+</p>
 
-Version 0.2.1 covers one automation, end to end: someone comments a keyword on
-your post and gets your link by direct message.
+<p align="center">
+  <a href="https://mateusfonsek.github.io/open-dmchat/"><strong>Try the demo</strong></a> &nbsp;·&nbsp;
+  <a href="#install">Install</a> &nbsp;·&nbsp;
+  <a href="docs/self-hosting.md">Self-hosting guide</a> &nbsp;·&nbsp;
+  <a href="CHANGELOG.md">Changelog</a> &nbsp;·&nbsp;
+  <a href="README.pt-BR.md">Português</a>
+</p>
 
-- Sign in with a professional Instagram account; one sign-in can cover several.
-- React to a post or to any post, with keywords and exclude keywords.
-- Like the comment and reply publicly (optional).
-- Welcome message with a button, and a request to follow first (optional).
-- Link message with one to three buttons.
-- Pause for a contact when you answer by hand, and resume them when you want.
-- Live preview of the whole conversation while you write it.
-- Activity: what every run did, and why something was not sent.
-- A complete interface on phones and computers.
-- English and Brazilian Portuguese.
+<br>
 
-It runs in **private mode**: only Instagram accounts added as testers of your
-own Meta app can sign in. See the [changelog](CHANGELOG.md) for known limits.
+An open-source, self-hosted ManyChat alternative that does one thing and does it well: **comment to DM**.
 
-## Quick start
+<img src="docs/assets/demo.webp" alt="Creating an automation: picking a post, typing the keyword, writing the message while the preview follows, and publishing." width="100%">
 
-On a server with Docker, a public hostname and ports 80 and 443 open, an
-installation is one Compose file and one settings file. The images are
-ready-made, so nothing is compiled there.
+## Why DMChat
 
-1. Create your own Meta app with the [Meta app guide](docs/meta-app-setup.md).
-2. Follow the [self-hosting guide](docs/self-hosting.md): download the two
-   files, fill in the settings and run `docker compose up -d --wait`.
+- **It is small.** Postgres is the only service it needs. The whole stack idles at about 55 MB of memory.
+- **It installs from two files.** Ready-made images for Intel, AMD and ARM servers. Nothing to compile.
+- **You see the conversation before anyone else does.** The preview follows every key you press.
+- **It knows when to stay quiet.** Reply to someone yourself and DMChat steps aside for as long as you choose.
+- **It tells you what happened.** Every run is a timeline, and a message that failed says why.
+- **It uses Instagram’s official API.** No scraping, no browser automation, and it never sees your password.
 
-The default `docker-compose.yml` runs only the development database.
+## A look inside
 
-## Development
+<table>
+  <tr>
+    <td width="50%"><img src="docs/assets/feature-editor.webp" alt="The editor: a phone preview beside five numbered steps"><br><strong>Five steps, one preview.</strong> Like the comment, reply in public, welcome, ask to follow, send the link. Turn on only what you want.</td>
+    <td width="50%"><img src="docs/assets/feature-run.webp" alt="A run as a timeline of steps and sent messages"><br><strong>Every run, step by step.</strong> Who commented, what was sent, and the reason when something was not.</td>
+  </tr>
+  <tr>
+    <td><img src="docs/assets/feature-held.webp" alt="Held events, with contacts paused until a time and a button to resume them"><br><strong>You are always in charge.</strong> Contacts you answered by hand stay paused until you say otherwise.</td>
+    <td><img src="docs/assets/feature-phone.webp" alt="The automation list and the editor on two phones"><br><strong>All of it on your phone.</strong> Create, publish, pause and follow up from anywhere, in English or Portuguese.</td>
+  </tr>
+</table>
 
-Requirements: stable Rust, Docker and Node.js 24.
+## Install
 
-```sh
-cp .env.example .env          # fill in Meta values and TOKEN_ENCRYPTION_KEY
-docker compose up -d          # Postgres on localhost:5432
-cargo run --bin migrate       # apply migrations as the migrator role
-cargo run --bin api           # HTTP API on :8080
-cargo run --bin worker        # background jobs
-cd web && npm ci && npm run dev # UI and /api proxy on :5173
-```
-
-For public HTTPS callbacks and secure cookies, follow the
-[local tunnel guide](docs/self-hosting.md#local-development-with-any-https-tunnel).
-Use `openssl rand -hex 32` to generate `TOKEN_ENCRYPTION_KEY` once.
-
-Migrations run as `dmchat_migrator`, which owns the schema
-(`MIGRATION_DATABASE_URL`). API and worker connect as `dmchat_app`
-(`DATABASE_URL`), which can only read and write rows, and refuse to start
-before `migrate` has applied every migration. Compose creates both roles on a
-fresh volume. An older volume has the tables owned by `dmchat_app` (created
-after sign-in) or by `dmchat` (created before it, without `dmchat_app`). For
-either, run the following once, then set `DATABASE_URL` and
-`MIGRATION_DATABASE_URL` in `.env` as in `.env.example` and run
-`cargo run --bin migrate`:
+You need a server with Docker, an address pointing at it, and a [Meta app of your own](docs/meta-app-setup.md).
 
 ```sh
-docker compose exec -T postgres psql -U dmchat -d dmchat -v ON_ERROR_STOP=1 <<'SQL'
-DO $$ BEGIN
-  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'dmchat_migrator') THEN
-    CREATE ROLE dmchat_migrator LOGIN CREATEDB CREATEROLE PASSWORD 'dmchat';
-  END IF;
-  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'dmchat_app') THEN
-    CREATE ROLE dmchat_app LOGIN PASSWORD 'dmchat';
-  END IF;
-END $$;
-ALTER ROLE dmchat_app NOCREATEDB;
-ALTER DATABASE dmchat OWNER TO dmchat_migrator;
-REVOKE CREATE ON SCHEMA public FROM PUBLIC;
--- Tables (with their indexes and sequences) and functions of the application.
-DO $$ DECLARE object text; BEGIN
-  FOR object IN SELECT 'TABLE ' || oid::regclass FROM pg_class
-                WHERE relnamespace = 'public'::regnamespace AND relkind IN ('r', 'p')
-                UNION ALL
-                SELECT 'FUNCTION ' || oid::regprocedure FROM pg_proc
-                WHERE pronamespace = 'public'::regnamespace LOOP
-    EXECUTE format('ALTER %s OWNER TO dmchat_migrator', object);
-  END LOOP;
-END $$;
-SQL
+mkdir dmchat && cd dmchat
+base=https://raw.githubusercontent.com/mateusfonsek/open-dmchat/v0.2.1
+curl -fsSLo compose.yml "$base/compose.self-host.yml"
+curl -fsSLo .env "$base/.env.self-host.example"
+
+# fill in .env, then
+docker compose up -d --wait
 ```
 
-### Tests
+The [self-hosting guide](docs/self-hosting.md) walks through every setting, and generates the random ones for you.
 
-The tests need a Postgres reachable through `DATABASE_URL` as the migrator
-role: each test gets its own throwaway database, migrated by the migrator, and
-runs the API and worker as the runtime role.
+> [!IMPORTANT]
+> **Read this before you start.** Instagram requires every installation to have its own Meta app, and creating it is the longest part. Until Meta reviews that app, only the Instagram accounts you add as testers can sign in.
 
-```sh
-docker compose up -d
-export DATABASE_URL=postgres://dmchat_migrator:dmchat@localhost:5432/dmchat
-cargo fmt --all --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
+## How it works
+
+```mermaid
+flowchart LR
+  A([A comment]) --> B[Instagram tells<br>your server]
+  B --> C{Your<br>keyword?}
+  C -- no --> D([Nothing happens])
+  C -- yes --> E[Like and<br>public reply]
+  E --> F[Direct message<br>with a button]
+  F --> G{Follows<br>you?}
+  G -- not yet --> H[Ask to follow]
+  H --> I([Your link])
+  G -- yes --> I
 ```
 
-See [`docs/testing.md`](docs/testing.md) for the test harness.
+The like, the public reply and the request to follow are optional. Messages wait in a queue that keeps to a steady pace per Instagram account, and a comment that Instagram reports twice is answered once.
 
-### Layout
+DMChat is written in Rust and React. The reasons behind each design decision are in [`docs/adr`](docs/adr).
 
-| Path | What |
-|---|---|
-| `crates/core`, `crates/flow-engine`, `crates/content` | Pure domain crates (no I/O) |
-| `crates/channel-sdk` | Channel adapter contracts and normalised events |
-| `crates/channel-instagram` | Webhook signature and parsing, Graph API client |
-| `crates/db` | Migrations (`crates/db/migrations`) and repositories |
-| `crates/jobs` | Postgres job queue, retries, per-contact locks |
-| `crates/api` | `api` binary (axum) |
-| `crates/worker` | `worker` binary (job consumers) |
-| `crates/test-support` | Test harness and end-to-end backend tests |
+## What it does not do yet
 
-New migrations use a timestamp prefix (`sqlx migrate add <name>` from
-`crates/db`, or a `YYYYMMDDHHMMSS_<name>.sql` file); never edit a migration
-that is already on `main`.
+Story replies, keywords in direct messages, link clicks, an inbox and a visual flow builder. If you need one of these, [say so in an issue](https://github.com/mateusfonsek/open-dmchat/issues): it helps decide what comes first.
+
+## Contributing
+
+Bug reports, translations and pull requests are welcome. Start with [`CONTRIBUTING.md`](CONTRIBUTING.md). Found a security problem? See [`SECURITY.md`](SECURITY.md).
+
+If DMChat is useful to you, a star helps other people find it.
+
+## License
+
+[AGPL-3.0](LICENSE). You can use, change and host DMChat freely. If you offer a changed version to other people over a network, share your changes with them.
+
+<sub>DMChat is an independent project, not affiliated with Meta or Instagram.</sub>
