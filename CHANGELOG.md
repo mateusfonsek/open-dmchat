@@ -10,6 +10,8 @@
   cleanup after upgrading applies to events that are already older than that.**
 - A session is renewed while DMChat is used, and ends after 30 days without use
   instead of 30 days after signing in.
+- An automation accepts up to 100 keywords and 100 exclude keywords (#39). The
+  ones already published over that keep running.
 - Automations can be named (#41). The migration adds one nullable column.
 
 ## 0.1.0 (2026-12-23)

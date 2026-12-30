@@ -606,3 +606,31 @@ it("shows the conversation as it is typed and links it to the steps", async () =
 	fireEvent.click(preview.getByRole("tab", { name: "Comments" }));
 	expect(preview.queryByText("Hello there")).toBeNull();
 });
+
+it.each(["en", "pt-BR"] as const)(
+	"refuses too many keywords beside the field in %s",
+	async (language) => {
+		const t = messages[language];
+		const calls = server();
+		render(<Automations account={account} t={t} language={language} />);
+		fireEvent.click(await screen.findByText(t.newAutomation));
+		fireEvent.click(await screen.findByText(t.anyPost));
+		fireEvent.change(screen.getByLabelText("Link (https://)"), {
+			target: { value: "https://example.com" },
+		});
+		const input = screen.getByLabelText(t.keywords);
+		const words = Array.from({ length: 101 }, (_, i) => `word${i}`);
+		fireEvent.change(input, { target: { value: words.join(",") } });
+		fireEvent.click(screen.getByText(t.publish));
+		const field = input.closest(".field");
+		expect(field?.textContent).toContain(
+			t.errors.too_many.replace("{limit}", "100"),
+		);
+		expect(calls.some((c) => c.method === "PUT")).toBe(false);
+		// Removing one is enough.
+		fireEvent.click(
+			screen.getByLabelText(t.removeKeyword.replace("{keyword}", "word0")),
+		);
+		expect(input.getAttribute("aria-invalid")).toBe("false");
+	},
+);
