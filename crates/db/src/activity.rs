@@ -7,7 +7,7 @@
 //! turning them into readable text is the front end's job.
 
 use chrono::{DateTime, Utc};
-use sqlx::{FromRow, PgConnection};
+use sqlx::{Connection, FromRow, PgConnection};
 use uuid::Uuid;
 
 /// The contact's username on the run's channel account (the oldest identity
@@ -197,12 +197,15 @@ pub struct HeldEvent {
 
 /// Up to `limit` held events of the Account, newest first, strictly after
 /// `after` (its `created_at` is the event's `received_at`) in that order.
-/// Taps with an invalid payload are noise from outside: they are left out.
+/// Taps with an invalid payload are noise from outside: they are left out, and
+/// so is what was cleared or expired. `paused_only` keeps the events of
+/// contacts that are still paused.
 pub async fn held_events(
     conn: &mut PgConnection,
     account_id: Uuid,
     after: Option<Cursor>,
     limit: i64,
+    paused_only: bool,
     now: DateTime<Utc>,
 ) -> sqlx::Result<Vec<HeldEvent>> {
     // Each side is limited on its own, so both are read from their index.
@@ -212,14 +215,18 @@ pub async fn held_events(
            FROM ((SELECT id, account_id, contact_id, 'comment' AS kind, text, hold_reason,
                          received_at
                     FROM comment_event
-                   WHERE account_id = $1 AND hold_reason IS NOT NULL
+                   WHERE account_id = $1 AND hold_reason IS NOT NULL AND cleared_at IS NULL
+                     AND (NOT $6 OR contact_id IN (SELECT id FROM contact
+                           WHERE account_id = $1 AND paused_until > $5))
                      AND ($2::timestamptz IS NULL OR (received_at, id) < ($2, $3))
                    ORDER BY received_at DESC, id DESC LIMIT $4)
                  UNION ALL
                  (SELECT id, account_id, contact_id, 'tap', NULL, hold_reason, received_at
                     FROM message_event
                    WHERE account_id = $1 AND hold_reason IS NOT NULL
-                     AND hold_reason <> 'invalid_payload'
+                     AND hold_reason <> 'invalid_payload' AND cleared_at IS NULL
+                     AND (NOT $6 OR contact_id IN (SELECT id FROM contact
+                           WHERE account_id = $1 AND paused_until > $5))
                      AND ($2::timestamptz IS NULL OR (received_at, id) < ($2, $3))
                    ORDER BY received_at DESC, id DESC LIMIT $4)) r
            JOIN contact c ON c.account_id = r.account_id AND c.id = r.contact_id
@@ -231,6 +238,89 @@ pub async fn held_events(
     .bind(after.map(|c| c.id))
     .bind(limit)
     .bind(now)
+    .bind(paused_only)
     .fetch_all(conn)
     .await
+}
+
+/// How many contacts with listed held events are paused now.
+pub async fn paused_contacts(
+    conn: &mut PgConnection,
+    account_id: Uuid,
+    now: DateTime<Utc>,
+) -> sqlx::Result<i64> {
+    sqlx::query_scalar(
+        "SELECT count(*) FROM contact c
+          WHERE c.account_id = $1 AND c.paused_until > $2
+            AND (EXISTS (SELECT 1 FROM comment_event e
+                          WHERE e.account_id = $1 AND e.contact_id = c.id
+                            AND e.hold_reason IS NOT NULL AND e.cleared_at IS NULL)
+              OR EXISTS (SELECT 1 FROM message_event e
+                          WHERE e.account_id = $1 AND e.contact_id = c.id
+                            AND e.hold_reason IS NOT NULL AND e.hold_reason <> 'invalid_payload'
+                            AND e.cleared_at IS NULL))",
+    )
+    .bind(account_id)
+    .bind(now)
+    .fetch_one(conn)
+    .await
+}
+
+/// Takes the Account's held events off the list, except those of contacts
+/// that are paused. See [`clear_events`].
+pub async fn clear_held_events(
+    conn: &mut PgConnection,
+    account_id: Uuid,
+    now: DateTime<Utc>,
+) -> sqlx::Result<u64> {
+    clear_events(conn, Some(account_id), None, now).await
+}
+
+/// System code (retention): takes the held events of every Account received
+/// before `cutoff` off the list, except those of contacts that are paused.
+pub async fn expire_held_before(
+    conn: &mut PgConnection,
+    cutoff: DateTime<Utc>,
+    now: DateTime<Utc>,
+) -> sqlx::Result<u64> {
+    let mut tx = conn.begin().await?;
+    sqlx::query("SELECT set_config('app.retention_purge', 'on', true)")
+        .execute(&mut *tx)
+        .await?;
+    let expired = clear_events(&mut tx, None, Some(cutoff), now).await?;
+    sqlx::query("SELECT set_config('app.retention_purge', '', true)")
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(expired)
+}
+
+/// Clears held events and erases their comments' text. The rows stay: their
+/// platform ids keep a repeated delivery from being handled again (ADR-0009).
+async fn clear_events(
+    conn: &mut PgConnection,
+    account_id: Option<Uuid>,
+    cutoff: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+) -> sqlx::Result<u64> {
+    let mut cleared = 0;
+    for (table, erase) in [("comment_event", ", text = ''"), ("message_event", "")] {
+        cleared += sqlx::query(&format!(
+            "UPDATE {table} e SET cleared_at = $3{erase}
+              WHERE ($1::uuid IS NULL OR e.account_id = $1)
+                AND ($2::timestamptz IS NULL OR e.received_at < $2)
+                AND e.hold_reason IS NOT NULL AND e.hold_reason <> 'invalid_payload'
+                AND e.cleared_at IS NULL
+                AND NOT EXISTS (SELECT 1 FROM contact c
+                                 WHERE c.account_id = e.account_id AND c.id = e.contact_id
+                                   AND c.paused_until > $3)"
+        ))
+        .bind(account_id)
+        .bind(cutoff)
+        .bind(now)
+        .execute(&mut *conn)
+        .await?
+        .rows_affected();
+    }
+    Ok(cleared)
 }

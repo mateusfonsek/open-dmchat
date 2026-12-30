@@ -1,10 +1,11 @@
 //! Held events: comments and taps that started nothing because a safety rule
 //! or an inactive automation held them back, and ending a contact's pause.
 //!
-//! `GET /api/accounts/{account_id}/held-events` and
+//! `GET` and `DELETE /api/accounts/{account_id}/held-events` and
 //! `POST /api/accounts/{account_id}/contacts/{contact_id}/resume` require a
 //! session granting that Account; other Accounts and their contacts answer
-//! 404. Resuming only ends the pause: held events are not replayed.
+//! 404. Resuming only ends the pause: held events are not replayed. Deleting
+//! clears the list, except for contacts that are paused.
 
 use axum::{
     Json, Router,
@@ -17,7 +18,7 @@ use dmchat_db::{
     activity::{self, Cursor},
     contact,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 use uuid::Uuid;
 
@@ -29,7 +30,10 @@ use crate::{
 
 pub fn routes() -> Router<AppState> {
     Router::new()
-        .route("/accounts/{account_id}/held-events", get(list))
+        .route(
+            "/accounts/{account_id}/held-events",
+            get(list).delete(clear),
+        )
         .route(
             "/accounts/{account_id}/contacts/{contact_id}/resume",
             post(resume),
@@ -70,6 +74,16 @@ struct HeldEventPage {
     events: Vec<HeldEvent>,
     /// Pass as `cursor` to get the next (older) page; absent on the last one.
     next_cursor: Option<String>,
+    /// How many contacts with held events are paused now, on any page.
+    #[ts(type = "number")]
+    paused_contacts: i64,
+}
+
+#[derive(Deserialize)]
+struct Filter {
+    /// Only events of contacts that are paused now.
+    #[serde(default)]
+    paused: bool,
 }
 
 async fn list(
@@ -77,10 +91,15 @@ async fn list(
     headers: HeaderMap,
     Path(account_id): Path<Uuid>,
     Query(query): Query<PageQuery>,
+    Query(filter): Query<Filter>,
 ) -> Result<Json<HeldEventPage>, StatusCode> {
     let (after, limit) = query.parse()?;
     let mut tx = authorize(&app, &headers, account_id).await?;
-    let mut rows = activity::held_events(&mut tx, account_id, after, limit + 1, app.clock.now())
+    let now = app.clock.now();
+    let mut rows = activity::held_events(&mut tx, account_id, after, limit + 1, filter.paused, now)
+        .await
+        .map_err(db_error)?;
+    let paused_contacts = activity::paused_contacts(&mut tx, account_id, now)
         .await
         .map_err(db_error)?;
     tx.commit().await.map_err(db_error)?;
@@ -113,7 +132,23 @@ async fn list(
             })
             .collect(),
         next_cursor,
+        paused_contacts,
     }))
+}
+
+/// Clears the held events of contacts that are not paused.
+async fn clear(
+    State(app): State<AppState>,
+    headers: HeaderMap,
+    Path(account_id): Path<Uuid>,
+) -> Result<StatusCode, StatusCode> {
+    let mut tx = authorize(&app, &headers, account_id).await?;
+    let cleared = activity::clear_held_events(&mut tx, account_id, app.clock.now())
+        .await
+        .map_err(db_error)?;
+    tx.commit().await.map_err(db_error)?;
+    tracing::info!(%account_id, cleared, "held events cleared by the owner");
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// Ends the contact's pause; answers 204 also when it was not paused.

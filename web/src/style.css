@@ -1510,6 +1510,15 @@ small.error {
 .rows .badges {
 	justify-content: flex-end;
 }
+.held-tools {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: 10px;
+	min-height: 38px;
+	margin-bottom: 14px;
+}
 .held-pause {
 	display: grid;
 	justify-items: end;
