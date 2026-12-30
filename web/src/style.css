@@ -592,7 +592,6 @@ small.error {
 .logo {
 	width: auto;
 	height: 26px;
-	color: var(--accent);
 }
 .account-menu {
 	margin: 14px 0;
