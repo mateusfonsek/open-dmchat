@@ -1,12 +1,7 @@
 import { type ReactNode, useEffect, useState } from "react";
-import {
-	CircleAlert,
-	Heart,
-	MessageCircleMore,
-	Pointer,
-	Send,
-} from "lucide-react";
+import { CircleAlert, Heart, LogIn, Pointer, Send } from "lucide-react";
 import type { Texts } from "./i18n";
+import { Logo } from "./Logo";
 
 /** Flat drawings standing in for the owner's posts. */
 const ART: ReactNode[] = [
@@ -199,7 +194,7 @@ export function SignIn({
 		<div className="sign-in">
 			<header>
 				<span className="brand">
-					<MessageCircleMore aria-hidden="true" />
+					<Logo />
 					DMChat
 				</span>
 				{language}
@@ -214,6 +209,7 @@ export function SignIn({
 					</div>
 				)}
 				<a className="btn primary" href="/api/auth/start">
+					<LogIn aria-hidden="true" />
 					{t.enter}
 				</a>
 				<p className="sign-in-note">{t.requirement}</p>

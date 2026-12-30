@@ -589,9 +589,10 @@ small.error {
 	font-weight: 600;
 	letter-spacing: -0.01em;
 }
-.brand svg {
-	width: 22px;
-	height: 22px;
+.logo {
+	width: auto;
+	height: 26px;
+	color: var(--accent);
 }
 .account-menu {
 	margin: 14px 0;
@@ -1662,9 +1663,12 @@ small.error {
 .sign-in .brand {
 	font-size: 17px;
 }
-.sign-in .brand svg {
-	width: 24px;
-	height: 24px;
+.sign-in .logo {
+	height: 30px;
+}
+.sign-in .btn svg {
+	width: 18px;
+	height: 18px;
 }
 .sign-in .language {
 	width: auto;

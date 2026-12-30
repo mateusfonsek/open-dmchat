@@ -5,7 +5,6 @@ import {
 	Hand,
 	Languages,
 	LogOut,
-	MessageCircleMore,
 	PanelLeftClose,
 	PanelLeftOpen,
 	Settings2,
@@ -14,6 +13,7 @@ import {
 import type { Account } from "./generated/Account";
 import type { HeldEventPage } from "./generated/HeldEventPage";
 import type { Language, Texts } from "./i18n";
+import { Logo } from "./Logo";
 import { Link, paths, type Route } from "./router";
 import { Avatar, Menu, useMedia } from "./ui";
 
@@ -153,7 +153,7 @@ export function Shell({
 			</a>
 			<header className="side">
 				<Link aria-label="DMChat" className="brand" to={paths.automations}>
-					<MessageCircleMore aria-hidden="true" />
+					<Logo />
 					<span>DMChat</span>
 				</Link>
 				<Menu

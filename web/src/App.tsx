@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from "react";
-import { ChevronRight, CircleAlert, MessageCircleMore } from "lucide-react";
+import { ChevronRight, CircleAlert } from "lucide-react";
 import { Automations } from "./Automations";
 import type { Account } from "./generated/Account";
 import { HeldEvents } from "./HeldEvents";
 import { initialLanguage, messages, type Language } from "./i18n";
+import { Logo } from "./Logo";
 import { navigate, paths, useRoute } from "./router";
 import { Settings } from "./Settings";
 import { SignIn } from "./SignIn";
@@ -125,7 +126,7 @@ export function App() {
 			<div className="outside">
 				<header>
 					<span className="brand">
-						<MessageCircleMore aria-hidden="true" />
+						<Logo />
 						DMChat
 					</span>
 					<LanguageSelect language={language} onChange={changeLanguage} t={t} />
