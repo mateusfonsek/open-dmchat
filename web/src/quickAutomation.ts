@@ -1,6 +1,7 @@
 import type { FieldError } from "./generated/FieldError";
 
-/** Instagram limits, mirrored from the `content` crate. */
+/** Instagram limits, mirrored from the `content` crate, and DMChat's own cap on
+ * keywords, mirrored from the `core` crate. */
 export const LIMITS = {
 	textBytes: 1000,
 	buttonTextChars: 640,
@@ -8,6 +9,7 @@ export const LIMITS = {
 	replyVariants: 3,
 	publicReplyChars: 2200,
 	buttonTitleChars: 20,
+	keywords: 100,
 } as const;
 
 export type LinkButton = { title: string; url: string };
@@ -152,9 +154,17 @@ export function validate(
 	if (answers.post_scope === "specific" && !answers.media_id?.trim())
 		errors.push(error("media_id", "required"));
 	if (!answers.keywords.length) errors.push(error("keywords", "required"));
+	const oversized = (["keywords", "exclude_keywords"] as const).filter(
+		(field) => (answers[field]?.length ?? 0) > LIMITS.keywords,
+	);
+	for (const field of oversized)
+		errors.push(error(field, "too_many", { limit: LIMITS.keywords }));
+	// Like the server, items are only checked once both lists fit.
+	const keywords = oversized.length ? [] : answers.keywords;
+	const excluded = oversized.length ? [] : answers.exclude_keywords;
 	const phrases = new Set<string>();
 	const texts = new Set<string>();
-	answers.keywords.forEach((raw, index) => {
+	keywords.forEach((raw, index) => {
 		const key = parseKeyword(raw);
 		if (!key) {
 			errors.push(error("keywords", "invalid", { index }));
@@ -167,7 +177,7 @@ export function validate(
 	});
 	const includedWords = [...phrases];
 	const includedTexts = [...texts];
-	answers.exclude_keywords?.forEach((raw, index) => {
+	excluded?.forEach((raw, index) => {
 		const key = parseKeyword(raw);
 		if (!key) {
 			errors.push(error("exclude_keywords", "invalid", { index }));

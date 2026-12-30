@@ -1085,3 +1085,54 @@ async fn an_invalid_name_or_a_foreign_account_changes_nothing(pool: PgPool) {
     assert_eq!(foreign.status, 404);
     assert_eq!(detail(&app, &owner_a, &id).await.json()["name"], longest);
 }
+
+#[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
+async fn keyword_lists_are_capped_without_touching_what_is_live(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let owner = owner(&app, "portfolio", IG).await;
+    let id = live_automation(&app, &owner, "link", "https://example.com/old").await;
+    let words = |n: usize| (0..n).map(|i| format!("word{i}")).collect::<Vec<_>>();
+    let mut form = answers("link", "https://example.com/new");
+
+    for field in ["keywords", "exclude_keywords"] {
+        let mut over = form.clone();
+        over[field] = json!(words(101));
+        let refused = app
+            .send_json(
+                "PUT",
+                &owner.uri(&format!("/automations/{id}")),
+                &owner.cookie,
+                &json!({"toggles": {}, "answers": over}),
+            )
+            .await;
+        assert_eq!(refused.status, 422);
+        let errors = refused.json()["errors"].clone();
+        assert_eq!(errors.as_array().unwrap().len(), 1, "{errors}");
+        assert_eq!(errors[0]["field"], field);
+        assert_eq!(errors[0]["index"], Value::Null);
+        assert_eq!(errors[0]["code"], "too_many");
+        assert_eq!(errors[0]["limit"], 100);
+    }
+
+    // Published before the cap existed: it keeps answering comments, also
+    // after it is deactivated and reactivated.
+    let mut tx = dmchat_db::account::begin(&app.pool, owner.account)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE trigger SET keywords = $1")
+        .bind(words(150))
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    comment(&app, IG, Comment::new("18000000000000001", "word149")).await;
+    assert_eq!(sends(&app, IG).len(), 1);
+    for action in ["deactivate", "reactivate"] {
+        assert_eq!(lifecycle(&app, &owner, &id, action).await.status, 200);
+    }
+    comment(&app, IG, Comment::new("18000000000000002", "word148")).await;
+    assert_eq!(sends(&app, IG).len(), 2);
+
+    form["keywords"] = json!(words(100));
+    save(&app, &owner, &id, &form).await;
+}

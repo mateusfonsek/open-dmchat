@@ -444,8 +444,8 @@ async fn answer_boundaries_on_save_and_activation(pool: PgPool) {
     maximum["answers"]["link_buttons"][0]["url"] = json!("https://café.example.com/guia");
     maximum["answers"]["link_buttons"][1]["url"] =
         json!(format!("https://example.com/{}", "a".repeat(8192)));
-    maximum["answers"]["keywords"] = json!(vec!["link"; 4096]);
-    maximum["answers"]["exclude_keywords"] = json!(vec!["stop"; 4096]);
+    maximum["answers"]["keywords"] = json!(vec!["link"; 100]);
+    maximum["answers"]["exclude_keywords"] = json!(vec!["stop"; 100]);
     draft.publish(&maximum).await;
 }
 

@@ -61,6 +61,17 @@ it("requires a post for the specific scope and at least one keyword", () => {
 	expect(codes({ keywords: ["🔥"] })).toEqual([]);
 });
 
+it("caps both keyword lists, reporting each once", () => {
+	const words = (n: number) => Array.from({ length: n }, (_, i) => `word${i}`);
+	expect(codes({ keywords: words(100) })).toEqual([]);
+	expect(codes({ keywords: words(101), exclude_keywords: ["word1"] })).toEqual([
+		"keywords:too_many/100",
+	]);
+	expect(codes({ keywords: words(101), exclude_keywords: words(101) })).toEqual(
+		["keywords:too_many/100", "exclude_keywords:too_many/100"],
+	);
+});
+
 it("limits text to 640 characters with buttons and 1000 bytes without", () => {
 	expect(codes({ link_text: "é".repeat(640) })).toEqual([]);
 	expect(codes({ link_text: "a".repeat(641) })).toEqual([

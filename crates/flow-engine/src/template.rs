@@ -17,7 +17,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use dmchat_content::{self as content, ContentError, Unit, Violation};
-use dmchat_core::trigger::{CommentTrigger, PostScope, TriggerError};
+use dmchat_core::trigger::{CommentTrigger, MAX_KEYWORDS, PostScope, TriggerError};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use uuid::Uuid;
@@ -377,6 +377,12 @@ impl Template {
                 }
                 TriggerError::InvalidExcludeKeyword(i) => {
                     AnswerError::new(exclude_keywords, Problem::Invalid).at(i)
+                }
+                TriggerError::TooManyKeywords => {
+                    AnswerError::new(keywords, Problem::TooMany { max: MAX_KEYWORDS })
+                }
+                TriggerError::TooManyExcludeKeywords => {
+                    AnswerError::new(exclude_keywords, Problem::TooMany { max: MAX_KEYWORDS })
                 }
             }));
         }

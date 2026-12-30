@@ -40,6 +40,11 @@ pub struct Comment {
     pub is_reply: bool,
 }
 
+/// The most keywords, and the most exclude keywords, new settings may have.
+/// Far more than a person would type; it bounds the work of comparing them.
+/// Triggers published before the cap keep matching with all of theirs.
+pub const MAX_KEYWORDS: usize = 100;
+
 /// Why a trigger's settings are unusable.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TriggerError {
@@ -51,12 +56,17 @@ pub enum TriggerError {
     InvalidExcludeKeyword(usize),
     /// A keyword would always be excluded.
     KeywordConflict(usize),
+    /// More than [`MAX_KEYWORDS`] keywords.
+    TooManyKeywords,
+    /// More than [`MAX_KEYWORDS`] exclude keywords.
+    TooManyExcludeKeywords,
     /// A specific-post scope without a media id.
     MissingMedia,
 }
 
 impl CommentTrigger {
-    /// Every problem with these settings.
+    /// Every problem with these settings. While a list is over the cap, the
+    /// items of both are not checked.
     pub fn validate(&self) -> Result<(), Vec<TriggerError>> {
         let mut errors = Vec::new();
         if let PostScope::Specific { media_id } = &self.post_scope
@@ -66,6 +76,16 @@ impl CommentTrigger {
         }
         if self.keywords.is_empty() {
             errors.push(TriggerError::NoKeywords);
+        }
+        let checked = errors.len();
+        if self.keywords.len() > MAX_KEYWORDS {
+            errors.push(TriggerError::TooManyKeywords);
+        }
+        if self.exclude_keywords.len() > MAX_KEYWORDS {
+            errors.push(TriggerError::TooManyExcludeKeywords);
+        }
+        if errors.len() > checked {
+            return Err(errors);
         }
         // Narrow phrase checks to keywords containing the first word.
         // Always let the routing matcher decide, including for mixed emoji and text.
@@ -209,5 +229,28 @@ mod tests {
         t.keywords.push("!!".into());
         assert_eq!(t.validate(), Err(vec![TriggerError::InvalidKeyword(1)]));
         assert_eq!(trigger(PostScope::Any).validate(), Ok(()));
+    }
+
+    #[test]
+    fn lists_are_capped_and_an_oversized_one_is_reported_once() {
+        let words = |n: usize| (0..n).map(|i| format!("word{i}")).collect::<Vec<_>>();
+        let mut t = trigger(PostScope::Any);
+        t.keywords = words(MAX_KEYWORDS);
+        t.exclude_keywords = vec!["no".into(); MAX_KEYWORDS];
+        assert_eq!(t.validate(), Ok(()));
+
+        // Items are not checked one by one: these would all conflict.
+        t.keywords = words(MAX_KEYWORDS + 1);
+        t.exclude_keywords = t.keywords.clone();
+        assert_eq!(
+            t.validate(),
+            Err(vec![
+                TriggerError::TooManyKeywords,
+                TriggerError::TooManyExcludeKeywords
+            ])
+        );
+        // The cap is for new settings: a trigger over it still matches.
+        t.exclude_keywords.clear();
+        assert!(t.matches(&comment("m1", "word100")));
     }
 }
