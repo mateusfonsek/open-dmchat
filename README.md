@@ -7,7 +7,7 @@
 <p align="center">
   <strong>They comment. It’s sent.</strong><br>
   Someone comments your keyword on Instagram and gets your link by direct message.<br>
-  Open source, small, and running on your own server.
+  Open source, lightweight, and running on your own server.
 </p>
 
 <p align="center">
@@ -26,13 +26,13 @@
 
 <br>
 
-An open-source, self-hosted ManyChat alternative that does one thing and does it well: **comment to DM**.
+**The open-source ManyChat alternative that is truly yours.** Turn comments into conversations around the clock, with no monthly fee and no limit on contacts.
 
 <img src="docs/assets/demo.webp" alt="Creating an automation: picking a post, typing the keyword, writing the message while the preview follows, and publishing." width="100%">
 
 ## Why DMChat
 
-- **It is small.** Postgres is the only service it needs. The whole stack idles at about 55 MB of memory.
+- **It is light.** Postgres is the only service it needs. The whole stack idles at about 55 MB of memory.
 - **It installs from two files.** Ready-made images for Intel, AMD and ARM servers. Nothing to compile.
 - **You see the conversation before anyone else does.** The preview follows every key you press.
 - **It knows when to stay quiet.** Reply to someone yourself and DMChat steps aside for as long as you choose.
@@ -75,24 +75,16 @@ The [self-hosting guide](docs/self-hosting.md) walks through every setting, and 
 
 ```mermaid
 flowchart LR
-  A([A comment]) --> B[Instagram tells<br>your server]
-  B --> C{Your<br>keyword?}
-  C -- no --> D([Nothing happens])
-  C -- yes --> E[Like and<br>public reply]
-  E --> F[Direct message<br>with a button]
-  F --> G{Follows<br>you?}
-  G -- not yet --> H[Ask to follow]
-  H --> I([Your link])
-  G -- yes --> I
+  A([Comment]) --> B[Your<br>keyword?] --> C[Like and<br>public reply] --> D[DM with<br>a button] --> E[Follows<br>you?] --> F([Your link])
 ```
 
 The like, the public reply and the request to follow are optional. Messages wait in a queue that keeps to a steady pace per Instagram account, and a comment that Instagram reports twice is answered once.
 
 DMChat is written in Rust and React. The reasons behind each design decision are in [`docs/adr`](docs/adr).
 
-## What it does not do yet
+## What comes next
 
-Story replies, keywords in direct messages, link clicks, an inbox and a visual flow builder. If you need one of these, [say so in an issue](https://github.com/mateusfonsek/open-dmchat/issues): it helps decide what comes first.
+Today DMChat covers the whole path from the comment to the link. The next ideas are story replies, keywords in direct messages, link clicks, an inbox and a visual flow builder. [Tell us which one you need](https://github.com/mateusfonsek/open-dmchat/issues): it decides what comes first.
 
 ## Contributing
 
