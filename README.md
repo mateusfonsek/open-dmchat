@@ -73,10 +73,7 @@ The [self-hosting guide](docs/self-hosting.md) walks through every setting, and 
 
 ## How it works
 
-```mermaid
-flowchart LR
-  A([Comment]) --> B[Your<br>keyword?] --> C[Like and<br>public reply] --> D[DM with<br>a button] --> E[Follows<br>you?] --> F([Your link])
-```
+<img src="docs/assets/how-it-works.en.webp" alt="Someone comments your keyword; DMChat likes and replies in public; sends a direct message with a button; asks to follow, only if they don’t yet; and delivers your link." width="100%">
 
 The like, the public reply and the request to follow are optional. Messages wait in a queue that keeps to a steady pace per Instagram account, and a comment that Instagram reports twice is answered once.
 
