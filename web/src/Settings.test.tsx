@@ -60,7 +60,7 @@ it("loads, edits and saves the pause duration", async () => {
 		.mockResolvedValueOnce(json({ ...defaults, human_reply_pause_hours: 2 }));
 	vi.stubGlobal("fetch", fetch);
 	render(<Settings accountId="acc" t={messages.en} />);
-	const pause = await screen.findByLabelText("Pause automations for (hours)");
+	const pause = await screen.findByLabelText("Pause automations for");
 	expect((pause as HTMLInputElement).value).toBe("24");
 	fireEvent.change(pause, { target: { value: "2" } });
 	fireEvent.click(screen.getByText("Save settings"));
@@ -76,7 +76,7 @@ it("shows range errors without saving, in Brazilian Portuguese", async () => {
 	const fetch = vi.fn().mockResolvedValueOnce(json(defaults));
 	vi.stubGlobal("fetch", fetch);
 	render(<Settings accountId="acc" t={messages["pt-BR"]} />);
-	const steps = await screen.findByLabelText("Passos por execução, no máximo");
+	const steps = await screen.findByLabelText("Passos em uma execução");
 	fireEvent.change(steps, { target: { value: "5000" } });
 	fireEvent.click(screen.getByText("Salvar configurações"));
 	await screen.findByText("Informe um número inteiro de 1 a 1000.");

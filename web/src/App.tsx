@@ -1,241 +1,208 @@
 import { useEffect, useRef, useState } from "react";
-import {
-	ArrowRight,
-	ArrowLeftRight,
-	BriefcaseBusiness,
-	Globe2,
-	Heart,
-	LogOut,
-	MessageCircleMore,
-	Send,
-	Settings2,
-	Workflow,
-} from "lucide-react";
+import { ChevronRight, CircleAlert } from "lucide-react";
 import { Automations } from "./Automations";
-import { Settings } from "./Settings";
 import type { Account } from "./generated/Account";
+import { HeldEvents } from "./HeldEvents";
 import { initialLanguage, messages, type Language } from "./i18n";
-
-function Identity({ account }: { account: Account }) {
-	const [expired, setExpired] = useState<string>();
-	return (
-		<>
-			{account.picture && expired !== account.picture ? (
-				<img
-					alt=""
-					onError={(event) =>
-						setExpired(event.currentTarget.getAttribute("src") ?? undefined)
-					}
-					referrerPolicy="no-referrer"
-					src={account.picture}
-				/>
-			) : (
-				<span className="avatar">{account.username[0]?.toUpperCase()}</span>
-			)}
-			<strong>@{account.username}</strong>
-		</>
-	);
-}
-
-function Artwork() {
-	return (
-		<div className="art" aria-hidden="true">
-			<div className="orbit" />
-			<div className="bubble">
-				<i />
-				<i />
-				<i />
-			</div>
-			<div className="heart">
-				<Heart fill="currentColor" size={42} />
-			</div>
-			<div className="plane">
-				<Send size={65} strokeWidth={1.7} />
-			</div>
-		</div>
-	);
-}
+import { Logo } from "./Logo";
+import { navigate, paths, useRoute } from "./router";
+import { Settings } from "./Settings";
+import { SignIn } from "./SignIn";
+import { LanguageSwitch, Shell, useHeldCount } from "./Shell";
+import { Avatar, LoadError, type Notice, Toast } from "./ui";
 
 export function App() {
+	const route = useRoute();
 	const revision = useRef(0);
 	const [language, setLanguage] = useState(initialLanguage);
 	const t = messages[language];
 	const [accounts, setAccounts] = useState<Account[] | null>();
-	const [selected, setSelected] = useState<string>();
-	const [view, setView] = useState<"automations" | "settings">("automations");
+	const [selected, setSelected] = useState(
+		() => localStorage.getItem("account") ?? undefined,
+	);
 	const [failed, setFailed] = useState(false);
-	const [authError, setAuthError] = useState(() =>
+	const [notice, setNotice] = useState<Notice>();
+	const [authError] = useState(() =>
 		new URLSearchParams(location.search).has("signin"),
 	);
 	const active =
 		accounts?.length === 1
 			? accounts[0]
 			: accounts?.find((a) => a.id === selected);
+	const held = useHeldCount(active?.id, JSON.stringify(route));
+
 	useEffect(() => {
 		document.documentElement.lang = language;
 	}, [language]);
-	useEffect(() => {
-		if (authError) history.replaceState(null, "", "/");
-	}, [authError]);
-	useEffect(() => {
-		async function refresh() {
-			const request = ++revision.current;
-			try {
-				const res = await fetch("/api/accounts");
-				if (!res.ok && res.status !== 401) throw Error();
-				const data: Account[] | null = res.ok ? await res.json() : null;
-				if (request === revision.current) {
-					setAccounts(data);
-					setFailed(false);
-				}
-			} catch {
-				if (request === revision.current) setFailed(true);
+
+	const load = useRef(async () => {
+		const request = ++revision.current;
+		try {
+			const res = await fetch("/api/accounts");
+			if (!res.ok && res.status !== 401) throw Error();
+			const data: Account[] | null = res.ok ? await res.json() : null;
+			if (request === revision.current) {
+				setAccounts(data);
+				setFailed(false);
 			}
+		} catch {
+			if (request === revision.current) setFailed(true);
 		}
-		refresh();
-		window.addEventListener("focus", refresh);
+	}).current;
+	useEffect(() => {
+		load();
+		window.addEventListener("focus", load);
 		return () => {
 			revision.current++;
-			window.removeEventListener("focus", refresh);
+			window.removeEventListener("focus", load);
 		};
-	}, []);
-	async function logout() {
+	}, [load]);
+
+	// The path always matches what the session allows to see.
+	let redirect: string | undefined;
+	if (accounts === null) {
+		if (route.name !== "login") redirect = paths.login;
+	} else if (accounts && !active) {
+		if (route.name !== "accounts") redirect = paths.accounts;
+	} else if (
+		accounts &&
+		(route.name === "login" ||
+			route.name === "unknown" ||
+			(route.name === "accounts" && accounts.length === 1))
+	)
+		redirect = paths.automations;
+	useEffect(() => {
+		if (redirect) navigate(redirect, { replace: true });
+	}, [redirect]);
+
+	function changeLanguage(next: Language) {
+		setLanguage(next);
+		localStorage.setItem("language", next);
+	}
+	function select(id: string) {
+		setSelected(id);
+		localStorage.setItem("account", id);
+		navigate(paths.automations);
+	}
+	async function signOut() {
 		try {
 			const res = await fetch("/api/auth/logout", { method: "POST" });
 			if (!res.ok) throw Error();
 			revision.current++;
-			setFailed(false);
-			setAccounts(null);
+			localStorage.removeItem("account");
 			setSelected(undefined);
-			setAuthError(false);
+			setAccounts(null);
 		} catch {
-			setFailed(true);
+			setNotice({ text: t.failed, bad: true });
 		}
 	}
-	const enter = (
-		<a className="primary" href="/api/auth/start">
-			{accounts ? t.again : t.enter}
-			<ArrowRight size={19} />
-		</a>
+
+	const toast = (
+		<Toast notice={notice} onClose={() => setNotice(undefined)} t={t} />
 	);
-	return (
-		<>
-			<header>
-				<div className="brand">
-					<MessageCircleMore size={30} />
-					DMChat
-				</div>
-				<label>
-					<Globe2 size={17} />
-					<select
-						aria-label={t.language}
-						value={language}
-						onChange={(e) => {
-							setLanguage(e.target.value as Language);
-							localStorage.setItem("language", e.target.value);
-						}}
-					>
-						<option value="en">English</option>
-						<option value="pt-BR">Português (Brasil)</option>
-					</select>
-				</label>
-				{accounts && (
-					<button type="button" onClick={logout}>
-						<LogOut size={17} />
+	// A failed refresh keeps the screen that is already open.
+	if (accounts === undefined || redirect)
+		return (
+			<div className="center">
+				{failed ? (
+					<LoadError onRetry={load} t={t} />
+				) : (
+					<p role="status">{t.loading}</p>
+				)}
+			</div>
+		);
+	if (!accounts)
+		return (
+			<SignIn
+				failed={authError}
+				language={
+					<LanguageSwitch language={language} onChange={changeLanguage} t={t} />
+				}
+				t={t}
+			/>
+		);
+	if (!active || route.name === "accounts")
+		return (
+			<div className="outside">
+				<header>
+					<span className="brand">
+						<Logo />
+						DMChat
+					</span>
+					<LanguageSwitch language={language} onChange={changeLanguage} t={t} />
+					<button className="btn quiet" onClick={signOut} type="button">
 						{t.out}
 					</button>
-				)}
-			</header>
-			<main>
-				{authError && <p role="alert">{t.authError}</p>}
-				{failed ? (
-					<div role="alert">
-						{t.failed}{" "}
-						<button type="button" onClick={() => location.reload()}>
-							{t.retry}
-						</button>
-					</div>
-				) : accounts === undefined ? (
-					<p role="status">{t.loading}</p>
-				) : accounts === null ? (
-					<section className="login">
-						<Artwork />
-						<div className="copy">
-							<h1>{t.title}</h1>
-							<p>{t.intro}</p>
-							{enter}
-							<aside>
-								<BriefcaseBusiness size={19} />
-								{t.requirement}
-							</aside>
-						</div>
-					</section>
-				) : !active ? (
+				</header>
+				<main>
 					<section className="picker">
 						<h1>{accounts.length ? t.choose : t.empty}</h1>
 						{accounts.length ? (
-							accounts.map((a) => (
-								<button
-									className="row"
-									type="button"
-									key={a.id}
-									onClick={() => setSelected(a.id)}
-								>
-									<Identity account={a} />
-									<ArrowRight size={19} />
-								</button>
-							))
+							<ul>
+								{accounts.map((a) => (
+									<li key={a.id}>
+										<button onClick={() => select(a.id)} type="button">
+											<Avatar picture={a.picture} username={a.username} />
+											<strong>@{a.username}</strong>
+											{a.disconnected && <small>{t.disconnectedShort}</small>}
+											<ChevronRight aria-hidden="true" />
+										</button>
+									</li>
+								))}
+							</ul>
 						) : (
 							<>
 								<p>{t.help}</p>
-								{enter}
+								<a className="btn primary large" href="/api/auth/start">
+									{t.again}
+								</a>
 							</>
 						)}
 					</section>
-				) : (
-					<section className="shell" key={active.id}>
-						<div className="row">
-							<Identity account={active} />
-							<div className="nav">
-								{view === "automations" ? (
-									<button type="button" onClick={() => setView("settings")}>
-										<Settings2 size={17} />
-										{t.settings}
-									</button>
-								) : (
-									<button type="button" onClick={() => setView("automations")}>
-										<Workflow size={17} />
-										{t.automations}
-									</button>
-								)}
-								{accounts.length > 1 && (
-									<button
-										type="button"
-										onClick={() => {
-											setSelected(undefined);
-											setView("automations");
-										}}
-									>
-										<ArrowLeftRight size={17} />
-										{t.change}
-									</button>
-								)}
-							</div>
-						</div>
-						{active.disconnected && (
-							<div role="alert">
-								{t.disconnected}
-								{enter}
-							</div>
-						)}
-						{view === "settings" ? (
-							<Settings accountId={active.id} t={t} />
-						) : (
-							<Automations accountId={active.id} t={t} language={language} />
-						)}
-					</section>
-				)}
-			</main>
-		</>
+				</main>
+				{toast}
+			</div>
+		);
+	return (
+		<Shell
+			account={active}
+			accounts={accounts}
+			held={held.label}
+			language={language}
+			onLanguage={changeLanguage}
+			onSelect={select}
+			onSignOut={signOut}
+			route={route}
+			t={t}
+		>
+			{active.disconnected && (
+				<div className="callout bad banner" role="alert">
+					<CircleAlert aria-hidden="true" />
+					<p>{t.disconnected}</p>
+					<a className="btn" href="/api/auth/start">
+						{t.again}
+					</a>
+				</div>
+			)}
+			{route.name === "settings" ? (
+				<Settings accountId={active.id} key={active.id} t={t} />
+			) : route.name === "held" ? (
+				<HeldEvents
+					accountId={active.id}
+					key={active.id}
+					language={language}
+					onResumed={held.refresh}
+					t={t}
+				/>
+			) : (
+				<Automations
+					account={active}
+					key={active.id}
+					language={language}
+					t={t}
+				/>
+			)}
+			{toast}
+		</Shell>
 	);
 }

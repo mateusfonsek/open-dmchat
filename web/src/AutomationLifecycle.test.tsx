@@ -1,13 +1,27 @@
-import { afterEach, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import {
+	cleanup,
+	fireEvent,
+	render,
+	screen,
+	within,
+} from "@testing-library/react";
 import type { Automation } from "./generated/Automation";
 import { Automations } from "./Automations";
 import { messages } from "./i18n";
 
+beforeEach(() => history.replaceState(null, "", "/automations"));
 afterEach(() => {
 	cleanup();
 	vi.unstubAllGlobals();
 });
+
+const account = {
+	id: "acc",
+	username: "sample",
+	picture: null,
+	disconnected: false,
+};
 
 const base: Automation = {
 	id: "a1",
@@ -79,6 +93,8 @@ function server() {
 			calls.push({ method, url });
 			if (url.endsWith("/media")) return json([post]);
 			if (method === "GET") return json(automations);
+			if (method === "PATCH")
+				return json({ ...base, name: JSON.parse(String(init?.body)).name });
 			if (method === "DELETE") return json(null, 204);
 			if (url.endsWith("/deactivate"))
 				return json({ ...base, status: "inactive" });
@@ -92,16 +108,16 @@ function server() {
 
 it("lists each automation with its status, post and unpublished changes", async () => {
 	server();
-	render(<Automations accountId="acc" t={messages.en} language="en" />);
+	render(<Automations account={account} t={messages.en} language="en" />);
 	const rows = await screen.findAllByRole("listitem");
 	expect(rows.map((r) => r.textContent)).toEqual([
 		expect.stringContaining("Active"),
-		expect.stringContaining("Any post"),
-		expect.stringContaining("Post 8000000000000009"),
+		expect.stringContaining("on any post"),
+		expect.stringContaining("on one post"),
 	]);
 	// The post's caption once the posts are loaded.
-	await screen.findByText("New guide");
-	expect(rows[1].textContent).toContain("Unpublished changesInactive");
+	await screen.findByText(/on the post “New guide”/);
+	expect(rows[1].textContent).toContain("InactiveUnpublished changes");
 	expect(rows[0].textContent).not.toContain("Unpublished");
 	// A draft is all unpublished: no extra badge.
 	expect(rows[2].textContent).not.toContain("Unpublished");
@@ -111,51 +127,77 @@ it("lists each automation with its status, post and unpublished changes", async 
 it("shows statuses in Brazilian Portuguese", async () => {
 	server();
 	render(
-		<Automations accountId="acc" t={messages["pt-BR"]} language="pt-BR" />,
+		<Automations account={account} t={messages["pt-BR"]} language="pt-BR" />,
 	);
 	await screen.findByText("Ativa");
 	screen.getByText("Inativa");
 	screen.getByText("Rascunho");
-	screen.getByText("Qualquer post");
+	screen.getByText(/em qualquer post/);
 	screen.getByText("Alterações não publicadas");
 });
 
-it("deactivates and reactivates an automation", async () => {
+const open = async (name: string) =>
+	fireEvent.click(await screen.findByRole("link", { name: new RegExp(name) }));
+
+it("deactivates and reactivates an automation from the editor", async () => {
 	const calls = server();
-	render(<Automations accountId="acc" t={messages.en} language="en" />);
-	fireEvent.click(await screen.findByText("Active"));
-	fireEvent.click(screen.getByText("Deactivate"));
-	await screen.findByText(
-		"Inactive: comments no longer start this automation. Runs in progress were cancelled.",
-	);
+	history.replaceState(null, "", "/automations/a1");
+	render(<Automations account={account} t={messages.en} language="en" />);
+	fireEvent.click(await screen.findByText("Deactivate"));
+	const dialog = within(screen.getByRole("dialog"));
+	dialog.getByText("Deactivate “link”?");
+	expect(calls.some((c) => c.method === "POST")).toBe(false);
+	fireEvent.click(dialog.getByRole("button", { name: "Deactivate" }));
+	await screen.findByText(messages.en.deactivated);
 	expect(calls.at(-1)).toEqual({
 		method: "POST",
 		url: "/api/accounts/acc/automations/a1/deactivate",
 	});
+	expect(screen.queryByRole("dialog")).toBeNull();
 	screen.getByText("Inactive");
 	// Publishing never reactivates.
-	screen.getByText("Reactivate to publish changes.");
-	expect(screen.queryByText("Publish changes")).toBeNull();
+	screen.getByText(messages.en.inactiveHint);
+	expect(screen.queryByText("Publish")).toBeNull();
 
+	// Nothing unpublished, so nothing to explain first.
 	fireEvent.click(screen.getByText("Reactivate"));
-	await screen.findByText("Active: matching comments now get the link.");
-	expect(calls.at(-1)).toEqual({
-		method: "POST",
-		url: "/api/accounts/acc/automations/a1/reactivate",
+	await screen.findByText(messages.en.activated);
+	expect(calls.at(-1)?.url).toBe("/api/accounts/acc/automations/a1/reactivate");
+	// Everything is live: there is nothing to publish until an edit.
+	const publish = screen.getByText("Publish") as HTMLButtonElement;
+	expect(publish.disabled).toBe(true);
+	fireEvent.change(screen.getByLabelText("Message"), {
+		target: { value: "New text" },
 	});
-	screen.getByText("Deactivate");
-	screen.getByText("Publish changes");
+	expect(publish.disabled).toBe(false);
+});
+
+it("switches automations on and off from the list", async () => {
+	const calls = server();
+	render(<Automations account={account} t={messages.en} language="en" />);
+	const [first, second] = await screen.findAllByRole("switch");
+	fireEvent.click(first);
+	fireEvent.click(screen.getByText("Cancel"));
+	expect(calls.some((c) => c.method === "POST")).toBe(false);
+	fireEvent.click(first);
+	fireEvent.click(
+		within(screen.getByRole("dialog")).getByRole("button", {
+			name: "Deactivate",
+		}),
+	);
+	await screen.findByText(messages.en.deactivated);
+	expect((first as HTMLInputElement).checked).toBe(false);
+	// Reactivating with unpublished changes says which version comes back.
+	fireEvent.click(second);
+	screen.getByText(messages.en.ask.reactivate.body);
 });
 
 it("deletes only after a confirmation", async () => {
 	const calls = server();
-	render(<Automations accountId="acc" t={messages.en} language="en" />);
-	fireEvent.click(await screen.findByText("Active"));
-
-	fireEvent.click(screen.getByText("Delete"));
-	screen.getByText(
-		"Delete this automation permanently? Runs in progress are cancelled and this can’t be undone.",
-	);
+	render(<Automations account={account} t={messages.en} language="en" />);
+	await open("New guide");
+	fireEvent.click(await screen.findByText("Delete"));
+	screen.getByText(messages.en.ask.delete.body);
 	fireEvent.click(screen.getByText("Cancel"));
 	expect(calls.some((c) => c.method === "DELETE")).toBe(false);
 
@@ -165,23 +207,95 @@ it("deletes only after a confirmation", async () => {
 	expect(calls.filter((c) => c.method === "DELETE")).toEqual([
 		{ method: "DELETE", url: "/api/accounts/acc/automations/a1" },
 	]);
+	expect(location.pathname).toBe("/automations");
 	expect(screen.getAllByRole("listitem")).toHaveLength(2);
-	expect(screen.queryByText("Active")).toBeNull();
 });
 
 it("asks for the deletion in Brazilian Portuguese", async () => {
 	server();
+	history.replaceState(null, "", "/automations/a2");
 	render(
-		<Automations accountId="acc" t={messages["pt-BR"]} language="pt-BR" />,
+		<Automations account={account} t={messages["pt-BR"]} language="pt-BR" />,
 	);
-	fireEvent.click(await screen.findByText("Inativa"));
-	screen.getByText("Reativar");
+	await screen.findByText("Reativar");
 	fireEvent.click(screen.getByText("Excluir"));
-	screen.getByText(
-		"Excluir esta automação permanentemente? As execuções em andamento são canceladas e isso não pode ser desfeito.",
-	);
+	screen.getByText(messages["pt-BR"].ask.delete.body);
 	fireEvent.click(screen.getByText("Excluir permanentemente"));
 	await screen.findByText("Automação excluída.");
+});
+
+it("names an automation when the field is left, and Escape gives up", async () => {
+	const calls = server();
+	history.replaceState(null, "", "/automations/a1");
+	render(<Automations account={account} t={messages.en} language="en" />);
+	const name = (await screen.findByLabelText(
+		"Automation name",
+	)) as HTMLInputElement;
+	expect(name.placeholder).toBe("link");
+	name.focus();
+	fireEvent.change(name, { target: { value: "Nope" } });
+	fireEvent.keyDown(name, { key: "Escape" });
+	expect(name.value).toBe("");
+	expect(calls.some((c) => c.method === "PATCH")).toBe(false);
+	name.focus();
+	fireEvent.change(name, { target: { value: "Travel guide" } });
+	fireEvent.keyDown(name, { key: "Enter" });
+	await screen.findByText("Name saved.");
+	expect(calls.at(-1)).toEqual({
+		method: "PATCH",
+		url: "/api/accounts/acc/automations/a1",
+	});
+	fireEvent.click(screen.getByRole("link", { name: "Automations" }));
+	await screen.findByText("Travel guide");
+});
+
+it("finds automations by name, keyword and status", async () => {
+	vi.stubGlobal(
+		"fetch",
+		vi.fn(async (url: string) =>
+			json(
+				url.endsWith("/media")
+					? [post]
+					: [
+							{ ...base, name: "Pão de queijo" },
+							{
+								...automations[1],
+								answers: { ...base.answers, keywords: ["agenda"] },
+							},
+							automations[2],
+						],
+			),
+		),
+	);
+	render(<Automations account={account} t={messages.en} language="en" />);
+	const search = await screen.findByLabelText("Search by name or keyword");
+	fireEvent.change(search, { target: { value: "PAO" } });
+	expect(screen.getAllByRole("listitem")).toHaveLength(1);
+	fireEvent.change(search, { target: { value: "agenda" } });
+	expect(screen.getAllByRole("listitem")).toHaveLength(1);
+	fireEvent.click(screen.getByRole("button", { name: /^Drafts/ }));
+	expect(screen.queryByRole("listitem")).toBeNull();
+	fireEvent.click(screen.getByText("Clear search and filters"));
+	expect(screen.getAllByRole("listitem")).toHaveLength(3);
+});
+
+it("explains how it works while there is nothing yet, and retries a failure", async () => {
+	const fetch = vi
+		.fn()
+		.mockResolvedValueOnce(json({}, 500))
+		.mockResolvedValueOnce(json([]));
+	vi.stubGlobal("fetch", fetch);
+	render(<Automations account={account} t={messages.en} language="en" />);
+	fireEvent.click(await screen.findByText("Retry"));
+	await screen.findByText("Someone comments your keyword");
+	screen.getByRole("button", { name: "New automation" });
+});
+
+it("says when the automation in the address does not exist", async () => {
+	server();
+	history.replaceState(null, "", "/automations/other");
+	render(<Automations account={account} t={messages.en} language="en" />);
+	await screen.findByText("Automation not found");
 });
 
 it("shows the published post, not the draft's, for live automations", async () => {
@@ -196,9 +310,9 @@ it("shows the published post, not the draft's, for live automations", async () =
 			url.endsWith("/media") ? json([post]) : json([live]),
 		),
 	);
-	render(<Automations accountId="acc" t={messages.en} language="en" />);
-	await screen.findByText("New guide");
-	expect(screen.queryByText("Any post")).toBeNull();
+	render(<Automations account={account} t={messages.en} language="en" />);
+	await screen.findByText(/on the post “New guide”/);
+	expect(screen.queryByText(/any post/)).toBeNull();
 });
 
 it("tells automations of the same template apart by their keywords", async () => {
@@ -220,18 +334,18 @@ it("tells automations of the same template apart by their keywords", async () =>
 		),
 	);
 	const { rerender } = render(
-		<Automations accountId="acc" t={messages.en} language="en" />,
+		<Automations account={account} t={messages.en} language="en" />,
 	);
 	const rows = await screen.findAllByRole("listitem");
-	expect(rows[0].textContent).toContain("Keywords: link, guide");
-	// The whole list stays reachable when the row truncates it.
-	screen.getByTitle("link, guide");
-	expect(rows[1].textContent).toContain("Keywords: ebook");
-	// A new draft has none yet: no empty label.
-	expect(rows[2].textContent).not.toContain("Keywords");
+	expect(rows[0].textContent).toContain(
+		"When someone comments link or guide on any post",
+	);
+	expect(rows[1].textContent).toContain("When someone comments ebook");
+	// A new draft has none yet.
+	expect(rows[2].textContent).toContain("Choose a keyword to continue.");
 
 	rerender(
-		<Automations accountId="acc" t={messages["pt-BR"]} language="pt-BR" />,
+		<Automations account={account} t={messages["pt-BR"]} language="pt-BR" />,
 	);
-	expect(rows[1].textContent).toContain("Palavras-chave: ebook");
+	expect(rows[1].textContent).toContain("Quando comentarem ebook");
 });

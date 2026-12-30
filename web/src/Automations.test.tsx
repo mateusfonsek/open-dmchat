@@ -1,19 +1,28 @@
 import answers from "../../crates/test-support/tests/fixtures/link-answers.json";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
 	cleanup,
 	fireEvent,
 	render,
 	screen,
 	waitFor,
+	within,
 } from "@testing-library/react";
 import { Automations } from "./Automations";
 import { messages } from "./i18n";
 
+beforeEach(() => history.replaceState(null, "", "/automations"));
 afterEach(() => {
 	cleanup();
 	vi.unstubAllGlobals();
 });
+
+const account = {
+	id: "acc",
+	username: "sample",
+	picture: null,
+	disconnected: false,
+};
 
 const draft = {
 	id: "a1",
@@ -96,8 +105,8 @@ function server(override?: (method: string) => Response | undefined) {
 
 it("creates the automation, blocks invalid input and activates the link message", async () => {
 	const calls = server();
-	render(<Automations accountId="acc" t={messages.en} language="en" />);
-	fireEvent.click(await screen.findByText("New Quick Automation"));
+	render(<Automations account={account} t={messages.en} language="en" />);
+	fireEvent.click(await screen.findByText("New automation"));
 	await screen.findByText("New guide");
 	expect(calls[1]).toMatchObject({
 		method: "POST",
@@ -108,9 +117,9 @@ it("creates the automation, blocks invalid input and activates the link message"
 	fireEvent.change(screen.getByLabelText("Message"), {
 		target: { value: "a".repeat(641) },
 	});
-	fireEvent.click(screen.getByText("Activate"));
+	fireEvent.click(screen.getByText("Publish"));
 	await screen.findByText("Too long: at most 640 characters.");
-	screen.getByText("Some fields need attention.");
+	screen.getByText("Some steps need attention:");
 	expect(calls.some((c) => c.method === "PUT")).toBe(false);
 
 	fireEvent.click(screen.getByText("New guide"));
@@ -126,9 +135,9 @@ it("creates the automation, blocks invalid input and activates the link message"
 	fireEvent.click(screen.getByText("Add a button"));
 	fireEvent.click(screen.getByText("Add a button"));
 	expect(screen.queryByText("Add a button")).toBeNull();
-	fireEvent.click(screen.getAllByLabelText("Remove button")[2]);
-	fireEvent.click(screen.getAllByLabelText("Remove button")[1]);
-	fireEvent.click(screen.getByText("Activate"));
+	fireEvent.click(screen.getByLabelText("Remove button 3"));
+	fireEvent.click(screen.getByLabelText("Remove button 2"));
+	fireEvent.click(screen.getByText("Publish"));
 	await screen.findByText("Active: matching comments now get the link.");
 
 	const put = calls.find((c) => c.method === "PUT");
@@ -152,20 +161,20 @@ it("creates the automation, blocks invalid input and activates the link message"
 
 it("saves comment filters, toggles and edited public replies", async () => {
 	const calls = server();
-	render(<Automations accountId="acc" t={messages.en} language="en" />);
-	fireEvent.click(await screen.findByText("New Quick Automation"));
+	render(<Automations account={account} t={messages.en} language="en" />);
+	fireEvent.click(await screen.findByText("New automation"));
 	fireEvent.click(await screen.findByText("Any post"));
 	const fill = (name: string, value: string) =>
 		fireEvent.change(screen.getByLabelText(name), { target: { value } });
 	fill("Keywords", "link");
-	fill("Exclude keywords", "no, stop");
+	fill(messages.en.excludeKeywords, "no, stop");
 	fill("Link (https://)", "https://example.com");
 	fireEvent.click(screen.getByLabelText("Include replies in comment threads"));
 	fireEvent.click(screen.getByLabelText("Like the comment"));
 	expect(screen.queryByLabelText("Reply 1")).toBeNull();
 	fireEvent.click(screen.getByLabelText("Reply publicly"));
 	expect(screen.queryByText("Add a reply")).toBeNull();
-	fireEvent.click(screen.getAllByLabelText("Remove reply")[1]);
+	fireEvent.click(screen.getByLabelText("Remove reply 2"));
 	fireEvent.click(screen.getByText("Add a reply"));
 	fireEvent.click(screen.getByText("Save draft"));
 	expect(calls.some((c) => c.method === "PUT")).toBe(false);
@@ -203,9 +212,9 @@ it("shows the server's field errors in Brazilian Portuguese", async () => {
 			: undefined,
 	);
 	render(
-		<Automations accountId="acc" t={messages["pt-BR"]} language="pt-BR" />,
+		<Automations account={account} t={messages["pt-BR"]} language="pt-BR" />,
 	);
-	fireEvent.click(await screen.findByText("Nova Automação Rápida"));
+	fireEvent.click(await screen.findByText("Nova automação"));
 	fireEvent.click(await screen.findByText("Qualquer post"));
 	fireEvent.change(screen.getByLabelText("Palavras-chave"), {
 		target: { value: "link" },
@@ -215,7 +224,7 @@ it("shows the server's field errors in Brazilian Portuguese", async () => {
 	});
 	fireEvent.click(screen.getByText("Salvar rascunho"));
 	await screen.findByText("Use um link completo com https:// e sem espaços.");
-	await waitFor(() => screen.getByText("Alguns campos precisam de atenção."));
+	await waitFor(() => screen.getByText("Alguns passos precisam de atenção:"));
 });
 
 it("locks the form while a save is pending, so no edit is confirmed unsaved", async () => {
@@ -233,8 +242,8 @@ it("locks the form while a save is pending, so no edit is confirmed unsaved", as
 				})
 			: answer(url, init),
 	);
-	render(<Automations accountId="acc" t={messages.en} language="en" />);
-	fireEvent.click(await screen.findByText("New Quick Automation"));
+	render(<Automations account={account} t={messages.en} language="en" />);
+	fireEvent.click(await screen.findByText("New automation"));
 	fireEvent.click(await screen.findByText("Any post"));
 	fireEvent.change(screen.getByLabelText("Keywords"), {
 		target: { value: "link" },
@@ -275,8 +284,8 @@ it("reports a save made elsewhere instead of activating it", async () => {
 	fetch.mockImplementation(async (url: string, init?: RequestInit) =>
 		url.endsWith("/activate") ? json({}, 409) : answer(url, init),
 	);
-	render(<Automations accountId="acc" t={messages.en} language="en" />);
-	fireEvent.click(await screen.findByText("New Quick Automation"));
+	render(<Automations account={account} t={messages.en} language="en" />);
+	fireEvent.click(await screen.findByText("New automation"));
 	fireEvent.click(await screen.findByText("Any post"));
 	fireEvent.change(screen.getByLabelText("Keywords"), {
 		target: { value: "link" },
@@ -284,7 +293,7 @@ it("reports a save made elsewhere instead of activating it", async () => {
 	fireEvent.change(screen.getByLabelText("Link (https://)"), {
 		target: { value: "https://example.com" },
 	});
-	fireEvent.click(screen.getByText("Activate"));
+	fireEvent.click(screen.getByText("Publish"));
 	await screen.findByText(
 		"This automation was changed somewhere else. Reload to see the latest version.",
 	);
@@ -293,8 +302,8 @@ it("reports a save made elsewhere instead of activating it", async () => {
 
 it("keeps edited welcome fields when toggled off and on", async () => {
 	const calls = server();
-	render(<Automations accountId="acc" t={messages.en} language="en" />);
-	fireEvent.click(await screen.findByText("New Quick Automation"));
+	render(<Automations account={account} t={messages.en} language="en" />);
+	fireEvent.click(await screen.findByText("New automation"));
 	fireEvent.click(await screen.findByText("Any post"));
 	const toggle = screen.getByLabelText(messages.en.welcomeToggle);
 	fireEvent.click(toggle);
@@ -305,7 +314,7 @@ it("keeps edited welcome fields when toggled off and on", async () => {
 		target: { value: "Continue" },
 	});
 	fireEvent.click(toggle);
-	expect(screen.queryByLabelText(messages.en.welcomeTitle)).toBeNull();
+	expect(document.getElementById("welcome_button_title")).toBeNull();
 	fireEvent.click(toggle);
 	fireEvent.change(screen.getByLabelText("Keywords"), {
 		target: { value: "link" },
@@ -323,8 +332,8 @@ it("keeps edited welcome fields when toggled off and on", async () => {
 
 it("locks ask to follow while the welcome message is off", async () => {
 	const calls = server();
-	render(<Automations accountId="acc" t={messages.en} language="en" />);
-	fireEvent.click(await screen.findByText("New Quick Automation"));
+	render(<Automations account={account} t={messages.en} language="en" />);
+	fireEvent.click(await screen.findByText("New automation"));
 	fireEvent.click(await screen.findByText("Any post"));
 	const welcome = screen.getByLabelText(messages.en.welcomeToggle);
 	const follow = screen.getByLabelText(
@@ -382,26 +391,25 @@ it("opens each automation's Activity from the list and from the editor", async (
 			return json([draft]);
 		}),
 	);
-	render(<Automations accountId="acc" t={messages.en} language="en" />);
+	const none = messages.en.activity.none;
+	render(<Automations account={account} t={messages.en} language="en" />);
 	fireEvent.click(await screen.findByText("Activity"));
-	await screen.findByText("No runs yet. Matching comments will show up here.");
+	await screen.findByText(none);
+	expect(location.pathname).toBe("/automations/a1/activity");
 	expect(calls).toContain("/api/accounts/acc/automations/a1/runs");
-	fireEvent.click(screen.getByText("Automations"));
-	fireEvent.click(await screen.findByText("Comment → DM link"));
+	fireEvent.click(screen.getByRole("link", { name: "Untitled automation" }));
 
-	// Unsaved edits survive a visit to the Activity.
+	// Unsaved edits survive a visit to the Activity, without a warning.
 	fireEvent.change(await screen.findByLabelText("Message"), {
 		target: { value: "Unsaved text" },
 	});
-	fireEvent.click(screen.getByRole("button", { name: "Activity" }));
-	await screen.findByText("No runs yet. Matching comments will show up here.");
-	fireEvent.click(screen.getByRole("button", { name: "Comment → DM link" }));
+	fireEvent.click(screen.getByRole("link", { name: "Activity" }));
+	await screen.findByText(none);
+	fireEvent.click(screen.getByRole("link", { name: "Untitled automation" }));
 	expect((screen.getByLabelText("Message") as HTMLTextAreaElement).value).toBe(
 		"Unsaved text",
 	);
-	expect(
-		screen.queryByText("No runs yet. Matching comments will show up here."),
-	).toBeNull();
+	expect(screen.queryByText(none)).toBeNull();
 });
 
 it.each(Array.from({ length: 16 }, (_, mask) => mask))(
@@ -411,7 +419,7 @@ it.each(Array.from({ length: 16 }, (_, mask) => mask))(
 			method === "POST" ? json({ ...draft, answers }, 201) : undefined,
 		);
 		const t = messages.en;
-		render(<Automations accountId="acc" t={t} language="en" />);
+		render(<Automations account={account} t={t} language="en" />);
 		fireEvent.click(await screen.findByText(t.newAutomation));
 		await screen.findByText(post.caption);
 		for (const [index, label] of [
@@ -486,48 +494,115 @@ it.each(["en", "pt-BR"] as const)(
 			if (method === "POST") return json({ ...draft, answers, toggles }, 201);
 			if (method === "PUT") return json({ errors }, 422);
 		});
-		render(<Automations accountId="acc" t={t} language={language} />);
+		render(<Automations account={account} t={t} language={language} />);
 		fireEvent.click(await screen.findByText(t.newAutomation));
 		await screen.findByText(post.caption);
 		fireEvent.click(screen.getByText(t.save));
 		await screen.findByText(t.fix);
-		expect(
-			screen.getByLabelText(t.excludeKeywords).parentElement?.textContent,
-		).toContain(t.errors.keyword_conflict);
-		for (const label of [
-			t.keywords,
-			t.welcome,
-			t.welcomeTitle,
-			t.followText,
-			t.followTitle,
-			t.linkText,
-		]) {
-			expect(
-				screen.getByLabelText(label).parentElement?.textContent,
-				label,
-			).toContain(t.errors.invalid);
-		}
-		for (const label of [t.buttonTitle, `${t.variant} 1`]) {
-			expect(
-				screen.getByLabelText(label).closest("label")?.parentElement
-					?.textContent,
-				label,
-			).toContain(t.errors.invalid);
-		}
+		const message = (id: string) =>
+			document.getElementById(id)?.closest(".field")?.textContent;
+		expect(message("exclude_keywords")).toContain(t.errors.keyword_conflict);
+		for (const id of [
+			"keywords",
+			"welcome_text",
+			"welcome_button_title",
+			"follow_text",
+			"follow_button_title",
+			"link_text",
+			"button-title-0",
+			"variant-0",
+		])
+			expect(message(id), id).toContain(t.errors.invalid);
 		for (const label of [
 			t.likeComment,
 			t.publicReply,
 			t.includeReplies,
 			t.welcomeToggle,
-		]) {
-			expect(screen.getByText(label).textContent).toContain(t.errors.invalid);
-		}
+			t.askToFollowToggle,
+		])
+			expect(
+				screen.getByLabelText(label).closest(".field")?.textContent,
+			).toContain(t.errors.invalid);
 		expect(
-			screen.getByLabelText(t.specificPost).closest(".choices")
-				?.nextElementSibling?.textContent,
+			screen.getByRole("radiogroup", { name: t.whichPost }).nextElementSibling
+				?.textContent,
 		).toBe(t.errors.invalid);
 		expect(screen.getAllByText(t.errors.invalid)).toHaveLength(
 			fields.length - 1,
 		);
+		// The summary names every step and opens the one chosen.
+		const summary = within(screen.getByRole("alert"));
+		expect(summary.getAllByRole("button")).toHaveLength(5);
+		fireEvent.click(summary.getByText(`5. ${t.steps.link}`));
+		await waitFor(() => expect(document.activeElement?.id).toBe("link_text"));
 	},
 );
+
+it("keeps the focus on the first problem and clears errors as they are fixed", async () => {
+	server();
+	render(<Automations account={account} t={messages.en} language="en" />);
+	fireEvent.click(await screen.findByText("New automation"));
+	fireEvent.click(await screen.findByText("Any post"));
+	fireEvent.click(screen.getByText("Publish"));
+	const alert = within(await screen.findByRole("alert"));
+	alert.getByText("1. When someone comments");
+	const keywords = screen.getByLabelText("Keywords");
+	await waitFor(() => expect(document.activeElement).toBe(keywords));
+	fireEvent.change(keywords, { target: { value: "link" } });
+	expect(alert.queryByText("1. When someone comments")).toBeNull();
+	alert.getByText("5. Message with the link");
+	fireEvent.change(screen.getByLabelText("Link (https://)"), {
+		target: { value: "https://example.com" },
+	});
+	expect(screen.queryByRole("alert")).toBeNull();
+});
+
+it("asks before leaving with unsaved changes", async () => {
+	server();
+	render(<Automations account={account} t={messages.en} language="en" />);
+	fireEvent.click(await screen.findByText("New automation"));
+	fireEvent.change(await screen.findByLabelText("Message"), {
+		target: { value: "Edited" },
+	});
+	screen.getByText("Unsaved changes");
+	fireEvent.click(screen.getByRole("link", { name: "Automations" }));
+	screen.getByText("Leave without saving?");
+	fireEvent.click(screen.getByText("Keep editing"));
+	expect(location.pathname).toBe("/automations/a1");
+
+	// The browser's back button asks too.
+	history.replaceState(null, "", "/automations");
+	fireEvent.popState(window);
+	expect(location.pathname).toBe("/automations/a1");
+	fireEvent.click(await screen.findByText("Leave without saving"));
+	expect(location.pathname).toBe("/automations");
+	expect(screen.queryByLabelText("Message")).toBeNull();
+});
+
+it("shows the conversation as it is typed and links it to the steps", async () => {
+	server();
+	render(<Automations account={account} t={messages.en} language="en" />);
+	fireEvent.click(await screen.findByText("New automation"));
+	fireEvent.click(await screen.findByText("Any post"));
+	const preview = within(screen.getByRole("region", { name: "Preview" }));
+	fireEvent.change(screen.getByLabelText("Keywords"), {
+		target: { value: "guide" },
+	});
+	expect(
+		preview.getByLabelText("Edit step 1: When someone comments").textContent,
+	).toContain("guide");
+	expect(preview.queryByText("Hi!")).toBeNull();
+	fireEvent.click(screen.getByLabelText(messages.en.welcomeToggle));
+	fireEvent.change(screen.getByLabelText("Welcome message"), {
+		target: { value: "Hello there" },
+	});
+	preview.getByText("Hello there");
+	fireEvent.click(preview.getByLabelText("Edit step 5: Message with the link"));
+	expect(
+		screen
+			.getByRole("button", { name: /^5Message with the link/ })
+			.getAttribute("aria-expanded"),
+	).toBe("true");
+	fireEvent.click(preview.getByRole("tab", { name: "Comments" }));
+	expect(preview.queryByText("Hello there")).toBeNull();
+});
