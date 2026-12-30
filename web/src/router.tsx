@@ -11,19 +11,25 @@ export type Route =
 	| { name: "activity"; id: string; run?: string }
 	| { name: "unknown" };
 
+/** Where the app is served from: empty at the root of a domain. */
+const BASE = import.meta.env.BASE_URL.replace(/\/$/, "");
+
 export const paths = {
-	login: "/login",
-	accounts: "/accounts",
-	automations: "/automations",
-	held: "/held",
-	settings: "/settings",
-	automation: (id: string) => `/automations/${id}`,
+	login: `${BASE}/login`,
+	accounts: `${BASE}/accounts`,
+	automations: `${BASE}/automations`,
+	held: `${BASE}/held`,
+	settings: `${BASE}/settings`,
+	automation: (id: string) => `${BASE}/automations/${id}`,
 	activity: (id: string, run?: string) =>
-		`/automations/${id}/activity${run ? `/${run}` : ""}`,
+		`${BASE}/automations/${id}/activity${run ? `/${run}` : ""}`,
 };
 
 export function parseRoute(path: string): Route {
-	const [first, id, section, run, ...rest] = path.split("/").filter(Boolean);
+	const [first, id, section, run, ...rest] = path
+		.slice(path.startsWith(BASE) ? BASE.length : 0)
+		.split("/")
+		.filter(Boolean);
 	if (!id)
 		return first === "login" ||
 			first === "accounts" ||

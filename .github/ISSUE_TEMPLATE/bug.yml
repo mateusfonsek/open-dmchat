@@ -1,0 +1,35 @@
+name: Something is not working
+description: Tell us what happened. English or Portuguese.
+labels: [needs-triage]
+body:
+  - type: markdown
+    attributes:
+      value: Please remove tokens, account ids, usernames and message texts from what you paste.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations: { required: true }
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can we see it happen?
+      placeholder: "1. Open an automation\n2. …"
+    validations: { required: true }
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      placeholder: "0.2.1"
+    validations: { required: true }
+  - type: dropdown
+    id: install
+    attributes:
+      label: How do you run it?
+      options: [Published images, Built from a checkout, Development setup]
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: "`docker compose logs --tail=100`, without private data."
+      render: text

@@ -14,6 +14,12 @@ found = {
     "docs/self-hosting.md": re.findall(
         r"open-dmchat/v([0-9][0-9.]*[0-9])", Path("docs/self-hosting.md").read_text()
     ),
+    "README.md": re.findall(
+        r"open-dmchat/v([0-9][0-9.]*[0-9])", Path("README.md").read_text()
+    ),
+    "README.pt-BR.md": re.findall(
+        r"open-dmchat/v([0-9][0-9.]*[0-9])", Path("README.pt-BR.md").read_text()
+    ),
     "CHANGELOG.md": re.findall(r"^## (\d\S*)", Path("CHANGELOG.md").read_text(), re.M)[:1],
 }
 wrong = {file: seen for file, seen in found.items() if set(seen) != {version}}

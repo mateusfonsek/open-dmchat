@@ -1,7 +1,7 @@
 /**
  * DMChat's mark: a letter D that is a speech bubble, with a face. The eyes are
- * holes, so it works in one colour on any background. The files in `public/`
- * draw the same path.
+ * holes, so it works in one colour on any background. `public/favicon.svg`
+ * draws the same path; the app icons are a 3D render of it.
  */
 export function Logo() {
 	return (

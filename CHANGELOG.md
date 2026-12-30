@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- A demo of the interface with made-up data, online and with `VITE_DEMO=1`.
+
 ## 0.2.1 (2026-12-30)
 
 Ready-made container images, for amd64 and arm64. DMChat itself is unchanged.
