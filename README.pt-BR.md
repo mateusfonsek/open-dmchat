@@ -71,6 +71,12 @@ O [guia de instalação](docs/self-hosting.md) explica cada configuração e ger
 > [!IMPORTANT]
 > **Leia antes de começar.** O Instagram exige que cada instalação tenha o próprio app da Meta, e criá-lo é a parte mais demorada. Até a Meta revisar esse app, só entram as contas do Instagram que você adicionar como testadoras.
 
+## Como funciona
+
+<img src="docs/assets/how-it-works.pt.webp" alt="Alguém comenta a sua palavra-chave; o DMChat curte e responde em público; envia uma mensagem direta com um botão; pede para seguir, só se a pessoa ainda não segue; e entrega o seu link." width="100%">
+
+A curtida, a resposta pública e o pedido para seguir são opcionais. As mensagens esperam em uma fila que mantém um ritmo estável por conta do Instagram, e um comentário avisado duas vezes pelo Instagram é respondido uma vez só.
+
 ## O que vem por aí
 
 Hoje o DMChat cobre o caminho inteiro, do comentário ao link. As próximas ideias são respostas a stories, palavras-chave em mensagens diretas, contagem de cliques, caixa de entrada e editor visual de fluxos. [Conte qual você precisa](https://github.com/mateusfonsek/open-dmchat/issues): é isso que define o que vem primeiro.

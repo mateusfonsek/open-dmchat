@@ -155,10 +155,14 @@ export function installDemo() {
 	if (import.meta.env.VITE_DEMO !== "clean") {
 		const note = document.createElement("p");
 		note.className = "demo-note";
-		note.textContent =
+		const label = document.createElement("strong");
+		label.textContent = "Demo";
+		const detail = document.createElement("span");
+		detail.textContent =
 			initialLanguage() === "en"
-				? "Demo with made-up data. Nothing is sent."
-				: "Demonstração com dados fictícios. Nada é enviado.";
+				? " with made-up data"
+				: " com dados fictícios";
+		note.append(label, detail);
 		document.body.append(note);
 	}
 
