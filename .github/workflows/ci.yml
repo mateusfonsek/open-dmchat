@@ -67,9 +67,13 @@ jobs:
       - run: npm run build
 
   image:
-    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        runner: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
       - run: python3 scripts/check-env-docs.py
+      - run: python3 scripts/check-version.py
       - name: Build images and exercise the self-hosted stack
         run: sh scripts/test-self-host.sh

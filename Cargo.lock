@@ -367,7 +367,7 @@ dependencies = [
 
 [[package]]
 name = "dmchat-api"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "axum",
@@ -397,7 +397,7 @@ dependencies = [
 
 [[package]]
 name = "dmchat-channel-instagram"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -417,7 +417,7 @@ dependencies = [
 
 [[package]]
 name = "dmchat-channel-sdk"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -425,7 +425,7 @@ dependencies = [
 
 [[package]]
 name = "dmchat-content"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -434,7 +434,7 @@ dependencies = [
 
 [[package]]
 name = "dmchat-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "chrono",
  "serde",
@@ -445,7 +445,7 @@ dependencies = [
 
 [[package]]
 name = "dmchat-db"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "chacha20poly1305",
  "chrono",
@@ -459,7 +459,7 @@ dependencies = [
 
 [[package]]
 name = "dmchat-flow-engine"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "dmchat-content",
  "dmchat-core",
@@ -472,7 +472,7 @@ dependencies = [
 
 [[package]]
 name = "dmchat-jobs"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "chrono",
  "dmchat-db",
@@ -485,7 +485,7 @@ dependencies = [
 
 [[package]]
 name = "dmchat-test-support"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "async-trait",
  "axum",
@@ -508,7 +508,7 @@ dependencies = [
 
 [[package]]
 name = "dmchat-worker"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "chrono",

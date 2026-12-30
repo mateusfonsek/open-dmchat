@@ -2,33 +2,90 @@
 
 ## Deploy on one host
 
-Use Docker with Compose v2.20 or newer. Point a DNS name such as
-`app.example.com` at the host and allow inbound TCP ports 80 and 443.
-Caddy obtains and renews the HTTPS certificate. Only Caddy publishes ports.
+You need a server that stays on, with Docker and Compose v2.23.1 or newer, and
+a DNS name such as `app.example.com` pointing at it. Allow inbound TCP ports 80
+and 443. Caddy obtains and renews the HTTPS certificate, and only Caddy
+publishes ports.
 
-1. From the repository root, run `umask 077` and
-   `cp -n .env.self-host.example .env.self-host` on first install.
-2. Set `PUBLIC_URL` to the HTTPS origin. Complete steps 1–2 of the
-   [Meta app guide](meta-app-setup.md) for the three Meta settings.
-3. Run `openssl rand -hex 32` five times. Assign a different result to each
-   remaining blank variable. Keep the file private and back up the encryption
-   key separately from Postgres. Losing it makes stored tokens unreadable.
-4. Start the stack and check the API and web app.
+1. In an empty folder on the server, download the two files of an installation.
+   The images they use are ready-made, for amd64 and arm64.
+
+   ```sh
+   umask 077
+   mkdir dmchat && cd dmchat
+   base=https://raw.githubusercontent.com/mateusfonsek/open-dmchat/v0.2.1
+   curl -fsSLo compose.yml "$base/compose.self-host.yml"
+   curl -fsSLo .env "$base/.env.self-host.example"
+   ```
+
+2. Generate the five random values. This fills in only the ones still blank.
+
+   ```sh
+   for name in WEBHOOK_VERIFY_TOKEN TOKEN_ENCRYPTION_KEY POSTGRES_PASSWORD \
+       MIGRATOR_DB_PASSWORD APP_DB_PASSWORD; do
+     sed -i.bak "s/^$name=\$/$name=$(openssl rand -hex 32)/" .env
+   done
+   rm .env.bak
+   ```
+
+3. Complete steps 1 and 2 of the [Meta app guide](meta-app-setup.md), then open
+   `.env` in an editor and fill in the other four.
+
+   | Setting | Where it comes from |
+   |---|---|
+   | `PUBLIC_URL` | Your address, e.g. `https://app.example.com`, without a trailing slash |
+   | `META_APP_ID` | Meta app, basic settings |
+   | `META_APP_SECRET` | Meta app, basic settings |
+   | `META_LOGIN_CONFIG_ID` | The login configuration you create in the Meta app |
+
+4. Start DMChat and check that it answers `ok`. Allow a moment for the
+   certificate.
+
+   ```sh
+   docker compose up -d --wait
+   curl -fsS https://app.example.com/healthz
+   ```
+
+5. Finish the [webhook setup and sign-in](meta-app-setup.md#3-connect-webhooks).
+   Meta asks for the `WEBHOOK_VERIFY_TOKEN` that is in your `.env`.
+
+No setting is part of an image: they are all in `.env`, on your server. Keep
+that file private, and keep a copy of `TOKEN_ENCRYPTION_KEY` somewhere else,
+apart from the Postgres backups. Losing it makes stored tokens unreadable, and
+every Instagram account has to sign in again.
+
+After editing `.env`, run `docker compose up -d --wait` again to apply it. If
+something fails, look at `docker compose ps` and `docker compose logs --tail=100`.
+Redact credentials and personal data before sharing diagnostics.
+
+### Update
+
+Back up Postgres and read the [changelog](../CHANGELOG.md), then download the
+new version's `compose.yml` over the old one and start it. Keep your `.env`.
 
 ```sh
-docker compose --env-file .env.self-host -f compose.self-host.yml up -d --build --wait
-docker compose --env-file .env.self-host -f compose.self-host.yml ps
-curl -fsS https://app.example.com/healthz
+docker compose exec -T postgres pg_dump -U postgres -Fc dmchat > dmchat-$(date +%F).dump
+curl -fsSLo compose.yml https://raw.githubusercontent.com/mateusfonsek/open-dmchat/vX.Y.Z/compose.self-host.yml
+docker compose up -d --wait
 ```
 
-Wait for certificate issuance and check for `ok`. Visit the same origin in
-a browser and finish [webhook setup and sign-in](meta-app-setup.md#3-connect-webhooks).
-If startup fails, inspect `docker compose --env-file .env.self-host -f compose.self-host.yml logs --tail=100`
-locally. Redact credentials and personal data before sharing diagnostics.
+### Build from a checkout instead
 
-On an empty database volume, Postgres creates the database and runs
-[`self-host-role.sql`](../scripts/self-host-role.sql), which creates two roles
-without superuser, BYPASSRLS or CREATEDB:
+To run your own changes, use `compose.build.yml` on top of the same file. An
+installation made this way, like every one before 0.2.1, shares its volumes
+with the ready-made images: to switch, copy `.env.self-host` to `.env` in the
+new folder and start it there.
+
+```sh
+cp -n .env.self-host.example .env.self-host
+docker compose --env-file .env.self-host -f compose.self-host.yml -f compose.build.yml up -d --build --wait
+```
+
+### Database roles
+
+On an empty database volume, Postgres creates the database and two roles
+without superuser, BYPASSRLS or CREATEDB (`configs` in the
+[Compose file](../compose.self-host.yml)):
 
 - `dmchat_migrator` owns the database schema. The one-shot `migrate` service
   runs the image's `migrate` command with it, applies pending migrations and
@@ -43,8 +100,7 @@ without superuser, BYPASSRLS or CREATEDB:
   applied yet.
 
 The API and worker start only after `migrate` succeeds. The database and Caddy
-certificates persist across restarts. Back up Postgres before updating, then
-repeat the build and start command. Editing passwords in the file alone
+certificates persist across restarts. Editing passwords in the file alone
 cannot change existing database roles. Rotate them in Postgres as well.
 Avoid `down -v` unless you intend to erase the volumes.
 
@@ -65,12 +121,12 @@ REVOKE CREATE ON SCHEMA public FROM PUBLIC;
 SQL
 ```
 
-Then run the usual build and start command.
+Then start DMChat as usual.
 
 ## Environment reference
 
 The binaries read process variables first and load missing values from
-`.env` when present. For self-hosting, `--env-file .env.self-host` keeps deployment
+`.env` when present. In a checkout, `--env-file .env.self-host` keeps deployment
 settings separate from the development `.env`. Compose passes only the settings
 listed in [the deployment file](../compose.self-host.yml). A dash means
 there is no default. CI checks variable names with
@@ -84,6 +140,8 @@ there is no default. CI checks variable names with
 | `MIGRATOR_DB_PASSWORD` | Self-host Compose | — | Initial password of `dmchat_migrator`. Use hex so it is safe in a URI. |
 | `APP_DB_PASSWORD` | Self-host Compose | — | Initial password of the runtime role `dmchat_app`. Use hex so it is safe in a URI. |
 | `PUBLIC_URL` | API and proxy | — | External origin, e.g. `https://app.example.com`, without path or trailing slash. Determines the OAuth callback. |
+| `DMCHAT_VERSION` | Self-host Compose | the file's own version | Version of the images. Each Compose file already names its own; prefer downloading the matching file. |
+| `DMCHAT_IMAGE` | Self-host Compose | the published image | Another registry's copy of the images. The proxy adds `-proxy`. |
 | `PROXY_HTTP_PORT` | Self-host Compose | `80` | Host port forwarded to Caddy's HTTP listener on port 80. |
 | `PROXY_HTTPS_PORT` | Self-host Compose | `443` | HTTPS port on both the host and Caddy. Include the same port in `PUBLIC_URL` when changing it, e.g. `https://app.example.com:8443` for `8443`. |
 | `META_APP_ID` | API | — | Deployment's Meta app ID. |
@@ -146,9 +204,10 @@ still cause a duplicate. There is no end-to-end exactly-once guarantee.
 
 ## Run the image and static files separately
 
-Build with `docker build -t dmchat .`. Create the two roles as in
-[`self-host-role.sql`](../scripts/self-host-role.sql), with the migrator
-owning the database. On every update, first run
+Use the published image, `ghcr.io/mateusfonsek/open-dmchat:<version>`, named
+`dmchat` below, or build it with `docker build -t dmchat .`. Create the two
+roles as in the [Compose file](../compose.self-host.yml) (`configs`), with the
+migrator owning the database. On every update, first run
 `docker run --env-file ../dmchat-migrate.env dmchat migrate` with
 `MIGRATION_DATABASE_URL`, then
 `docker run --env-file ../dmchat.env dmchat api`
