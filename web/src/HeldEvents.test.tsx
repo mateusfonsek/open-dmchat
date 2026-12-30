@@ -29,10 +29,15 @@ const held = (id: string, extra: object) => ({
 
 function server(resumeStatus = 204) {
 	const calls: string[] = [];
+	let cleared = false;
 	vi.stubGlobal(
 		"fetch",
 		vi.fn(async (url: string, init?: RequestInit) => {
 			calls.push(`${init?.method ?? "GET"} ${url}`);
+			if (init?.method === "DELETE") {
+				cleared = true;
+				return new Response(null, { status: 204 });
+			}
 			if (url.endsWith("/resume"))
 				return new Response(null, { status: resumeStatus });
 			const page = url.includes("cursor=")
@@ -55,16 +60,24 @@ function server(resumeStatus = 204) {
 						],
 						next_cursor: "123.abc",
 					};
-			return new Response(JSON.stringify(page));
+			const events = page.events.filter(
+				(e) => e.paused_until || !(cleared || url.includes("paused=true")),
+			);
+			return new Response(
+				JSON.stringify({ ...page, events, paused_contacts: 2 }),
+			);
 		}),
 	);
 	return calls;
 }
 
-const show = (language: "en" | "pt-BR" = "en") =>
+/** Opens the screen; `all` leaves the paused view it opens on. */
+const show = (language: "en" | "pt-BR" = "en", all = true) => {
 	render(
 		<HeldEvents accountId="acc" t={messages[language]} language={language} />,
 	);
+	if (all) fireEvent.click(screen.getByText(messages[language].held.views.all));
+};
 
 it("lists held comments and taps with the reason, page by page", async () => {
 	const calls = server();
@@ -81,7 +94,7 @@ it("lists held comments and taps with the reason, page by page", async () => {
 	).toBeTruthy();
 	// The contact of the second page is not paused.
 	expect(screen.getAllByText("Resume")).toHaveLength(3);
-	expect(calls[1]).toBe("GET /api/accounts/acc/held-events?cursor=123.abc");
+	expect(calls[2]).toBe("GET /api/accounts/acc/held-events?cursor=123.abc");
 });
 
 it("resumes a contact on all of its events, leaving others paused", async () => {
@@ -92,7 +105,7 @@ it("resumes a contact on all of its events, leaving others paused", async () => 
 	expect(
 		await screen.findByText("Automations are on again for @ana."),
 	).toBeTruthy();
-	expect(calls[1]).toBe("POST /api/accounts/acc/contacts/k1/resume");
+	expect(calls[2]).toBe("POST /api/accounts/acc/contacts/k1/resume");
 	expect(screen.queryByLabelText("Resume @ana")).toBeNull();
 	expect(screen.getByLabelText("Resume @bia")).toBeTruthy();
 	// The reason tells what happened then, not how the contact stands now.
@@ -162,7 +175,7 @@ it("reloads on window focus without a stale answer undoing a resume", async () =
 		JSON.stringify({ events: [held("e1", {})], next_cursor: null }),
 	);
 	fireEvent.focus(window);
-	expect(calls[1]).toBe("GET /api/accounts/acc/held-events");
+	expect(calls[2]).toBe("GET /api/accounts/acc/held-events");
 	fireEvent.click(screen.getAllByLabelText("Resume @ana")[0]);
 	fireEvent.click(screen.getByText("Resume contact"));
 	await screen.findByText("Automations are on again for @ana.");
@@ -179,4 +192,42 @@ it("reloads on window focus without a stale answer undoing a resume", async () =
 	fireEvent.focus(window);
 	expect(await screen.findByText("“link e9”")).toBeTruthy();
 	expect(screen.queryByText("“link e3”")).toBeNull();
+});
+
+it("opens on contacts paused now and drops them once resumed", async () => {
+	const calls = server();
+	show("en", false);
+	expect(await screen.findByText("“link e1”")).toBeTruthy();
+	expect(calls).toEqual(["GET /api/accounts/acc/held-events?paused=true"]);
+	expect(screen.queryByText("Clear history")).toBeNull();
+	fireEvent.click(screen.getAllByLabelText("Resume @ana")[0]);
+	fireEvent.click(screen.getByText("Resume contact"));
+	await screen.findByText("Automations are on again for @ana.");
+	expect(screen.queryByText("“link e1”")).toBeNull();
+	expect(screen.getByLabelText("Resume @bia")).toBeTruthy();
+	fireEvent.click(screen.getByText("Load more"));
+	await vi.waitFor(() =>
+		expect(calls.at(-1)).toBe(
+			"GET /api/accounts/acc/held-events?paused=true&cursor=123.abc",
+		),
+	);
+});
+
+it("clears the history after a confirmation, keeping paused contacts", async () => {
+	const calls = server();
+	show();
+	fireEvent.click(await screen.findByText("Load more"));
+	await screen.findByText("“link e4”");
+	fireEvent.click(screen.getByText("Clear history"));
+	fireEvent.click(screen.getByText("Cancel"));
+	expect(calls.some((c) => c.startsWith("DELETE"))).toBe(false);
+	fireEvent.click(screen.getByText("Clear history"));
+	const buttons = screen.getAllByText("Clear history");
+	fireEvent.click(buttons[buttons.length - 1]);
+	await screen.findByText("History cleared.");
+	expect(calls).toContain("DELETE /api/accounts/acc/held-events");
+	expect(screen.queryByText("“link e4”")).toBeNull();
+	expect(screen.getByText("“link e1”")).toBeTruthy();
+	// Nothing left to clear.
+	expect(screen.queryByText("Clear history")).toBeNull();
 });

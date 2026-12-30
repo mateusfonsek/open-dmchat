@@ -52,29 +52,20 @@ export function LanguageSwitch({
 	);
 }
 
-/**
- * How many contacts can be resumed now, among the Account's latest held
- * events. Older pages are not read, so a trailing "+" says there may be more.
- */
+/** How many contacts with held events are paused, and can be resumed. */
 export function useHeldCount(accountId: string | undefined, path: string) {
 	const [held, setHeld] = useState<{ account: string; label: string }>();
 	const refresh = useCallback(async () => {
 		if (!accountId) return;
 		try {
-			const res = await fetch(`/api/accounts/${accountId}/held-events`);
+			const res = await fetch(
+				`/api/accounts/${accountId}/held-events?paused=true&limit=1`,
+			);
 			if (!res.ok) return;
 			const page: HeldEventPage = await res.json();
-			const now = Date.now();
-			const paused = new Set(
-				page.events
-					.filter((e) => e.paused_until && Date.parse(e.paused_until) > now)
-					.map((e) => e.contact_id),
-			);
 			setHeld({
 				account: accountId,
-				label: paused.size
-					? `${paused.size}${page.next_cursor ? "+" : ""}`
-					: "",
+				label: page.paused_contacts ? String(page.paused_contacts) : "",
 			});
 		} catch {
 			// Only a hint: the Held events screen reports failures itself.

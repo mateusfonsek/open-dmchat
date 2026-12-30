@@ -73,8 +73,11 @@ _Avoid_: muted, blocked
 Ending a contact's pause early, by the owner's choice. It does not replay held events.
 
 **Held event**:
-A comment or tap that would have continued or started a run but was held back, e.g. because the contact is paused or had too many runs in the last hour.
+A comment or tap that would have continued or started a run but was held back, e.g. because the contact is paused or had too many runs in the last hour. It is listed for 30 days, or for as long as its contact stays paused.
 _Avoid_: blocked event, skipped event
+
+**Clear**:
+Taking held events off the list, by the owner's choice. It erases the comments' text and never touches paused contacts.
 
 **Human reply**:
 A message the account owner sends to a contact directly from Instagram, outside DMChat. It pauses the contact.

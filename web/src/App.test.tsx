@@ -22,32 +22,14 @@ function load(accounts: unknown, storage = new Map<string, string>()) {
 		setItem: (key: string, value: string) => storage.set(key, value),
 		removeItem: (key: string) => storage.delete(key),
 	});
-	const paused = (id: string, contact_id: string, paused_until: string) => ({
-		id,
-		contact_id,
-		paused_until,
-		kind: "tap",
-		username: null,
-		text: null,
-		reason: "paused",
-		received_at: "2030-01-01T10:00:00Z",
-	});
 	const fetch = vi.fn(async (url: string) => {
 		if (url === "/api/accounts")
 			return new Response(JSON.stringify(accounts), {
 				status: accounts ? 200 : 401,
 			});
-		if (url.endsWith("/held-events"))
+		if (url.includes("/held-events"))
 			return new Response(
-				JSON.stringify({
-					events: [
-						paused("e1", "k1", "2999-01-01T00:00:00Z"),
-						paused("e2", "k1", "2999-01-01T00:00:00Z"),
-						paused("e3", "k2", "2999-01-01T00:00:00Z"),
-						paused("e4", "k3", "2000-01-01T00:00:00Z"),
-					],
-					next_cursor: null,
-				}),
+				JSON.stringify({ events: [], next_cursor: null, paused_contacts: 2 }),
 			);
 		return new Response("[]");
 	});

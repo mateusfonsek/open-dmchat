@@ -105,6 +105,34 @@ async fn comment(app: &TestApp, id: &str, text: &str) {
     deliver(app, &Comment::new(id, text).delivery(IG)).await;
 }
 
+async fn comment_by(app: &TestApp, from: &str, id: &str, text: &str) {
+    deliver(app, &Comment::new(id, text).by(from).delivery(IG)).await;
+}
+
+/// The stored text of every held comment, by platform id, listed or not.
+async fn stored(app: &TestApp, owner: &Owner) -> Vec<(String, String)> {
+    let mut tx = account::begin(&app.pool, owner.account).await.unwrap();
+    sqlx::query_as(
+        "SELECT comment_id, text FROM comment_event WHERE hold_reason IS NOT NULL
+          ORDER BY comment_id",
+    )
+    .fetch_all(&mut *tx)
+    .await
+    .unwrap()
+}
+
+fn texts(page: &Value) -> Vec<&str> {
+    let events = page["events"].as_array().unwrap();
+    events.iter().map(|e| e["text"].as_str().unwrap()).collect()
+}
+
+async fn clear(app: &TestApp, owner: &Owner, cookie: &str) -> u16 {
+    app.with_cookie("DELETE", &owner.uri("/held-events"), cookie)
+        .await
+        .status
+        .as_u16()
+}
+
 async fn human_reply(app: &TestApp, ig: &str, mid: &str) {
     deliver(app, &fixtures::echo(ig, CONTACT_ID, mid, "Hi, it's me")).await;
 }
@@ -407,4 +435,123 @@ async fn a_resume_racing_a_human_reply_applies_after_it(pool: PgPool) {
     });
     assert_eq!(resumed.status, 204);
     assert_eq!(only_contact(&app, &owner).await.1, None);
+}
+
+const OTHER_CONTACT: &str = "17850000000000077";
+
+/// Two held comments: one of a contact whose pause ended, then one of a
+/// contact who is still paused.
+async fn one_resumed_one_paused(app: &TestApp, owner: &Owner) {
+    human_reply(app, IG, "mid.human").await;
+    comment(app, "c1", "link one").await;
+    let (first, _) = only_contact(app, owner).await;
+    assert_eq!(owner.resume(app, &first.to_string()).await.status, 204);
+    app.advance(Duration::minutes(1));
+    deliver(
+        app,
+        &fixtures::echo(IG, OTHER_CONTACT, "mid.human2", "Hi, it's me"),
+    )
+    .await;
+    comment_by(app, OTHER_CONTACT, "c2", "link two").await;
+}
+
+#[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
+async fn the_list_can_show_only_contacts_paused_now_and_counts_them(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let owner = Owner::new(&app, "portfolio", IG).await;
+    live_automation(&app, &owner).await;
+    one_resumed_one_paused(&app, &owner).await;
+    // A second event of the same contact does not count twice.
+    app.advance(Duration::minutes(1));
+    comment_by(&app, OTHER_CONTACT, "c3", "link three").await;
+
+    let all = owner.held(&app, "").await;
+    assert_eq!(texts(&all), ["link three", "link two", "link one"]);
+    assert_eq!(all["paused_contacts"], 1);
+
+    // Filtered before it is paged, so a page is never short.
+    let first = owner.held(&app, "?paused=true&limit=1").await;
+    assert_eq!(texts(&first), ["link three"]);
+    let cursor = first["next_cursor"].as_str().unwrap();
+    let last = owner
+        .held(&app, &format!("?paused=true&limit=1&cursor={cursor}"))
+        .await;
+    assert_eq!(texts(&last), ["link two"]);
+    assert_eq!(last["next_cursor"], Value::Null);
+
+    app.advance(Duration::hours(24));
+    let none = owner.held(&app, "?paused=true").await;
+    assert_eq!(none["events"], json!([]));
+    assert_eq!(none["paused_contacts"], 0);
+}
+
+#[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
+async fn clearing_spares_paused_contacts_and_never_reopens_a_comment(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let owner = Owner::new(&app, "portfolio", IG).await;
+    live_automation(&app, &owner).await;
+    one_resumed_one_paused(&app, &owner).await;
+
+    assert_eq!(clear(&app, &owner, &owner.cookie).await, 204);
+    let page = owner.held(&app, "").await;
+    assert_eq!(texts(&page), ["link two"]);
+    // What left the list keeps no text.
+    let expected = [("c1", ""), ("c2", "link two")].map(|(id, t)| (id.into(), t.into()));
+    assert_eq!(stored(&app, &owner).await, expected);
+
+    // Instagram delivers the cleared comment again: nothing starts, even
+    // though its contact is no longer paused.
+    comment(&app, "c1", "link one").await;
+    assert_eq!((runs(&app, &owner).await, sends(&app)), (0, 0));
+    assert_eq!(texts(&owner.held(&app, "").await), ["link two"]);
+    // A new one does start a run.
+    comment(&app, "c4", "link").await;
+    assert_eq!(runs(&app, &owner).await, 1);
+}
+
+#[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
+async fn only_the_owner_clears_an_accounts_held_events(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let a = Owner::new(&app, "portfolio", IG).await;
+    let b = Owner::new(&app, "other-portfolio", OTHER_IG).await;
+    live_automation(&app, &a).await;
+    one_resumed_one_paused(&app, &a).await;
+
+    assert_eq!(clear(&app, &a, &b.cookie).await, 404);
+    assert_eq!(clear(&app, &a, "").await, 401);
+    assert_eq!(clear(&app, &b, &b.cookie).await, 204);
+    assert_eq!(b.held(&app, "").await["paused_contacts"], 0);
+    assert_eq!(texts(&a.held(&app, "").await), ["link two", "link one"]);
+}
+
+#[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
+async fn held_events_expire_after_30_days_unless_the_contact_is_paused(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let owner = Owner::new(&app, "portfolio", IG).await;
+    live_automation(&app, &owner).await;
+    one_resumed_one_paused(&app, &owner).await;
+    // The second contact stays paused for 40 days.
+    let mut tx = account::begin(&app.pool, owner.account).await.unwrap();
+    sqlx::query("UPDATE contact SET paused_until = $1 WHERE paused_until > $2")
+        .bind(app.clock_now() + Duration::days(40))
+        .bind(app.clock_now())
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+
+    app.advance(Duration::days(29));
+    app.drain_jobs().await;
+    // Sessions last 30 days: sign in again for the rest of the test.
+    let owner = Owner::new(&app, "portfolio", IG).await;
+    assert_eq!(texts(&owner.held(&app, "").await), ["link two", "link one"]);
+    app.advance(Duration::days(1) + Duration::hours(1));
+    app.drain_jobs().await;
+    assert_eq!(texts(&owner.held(&app, "").await), ["link two"]);
+    assert_eq!(stored(&app, &owner).await[0], ("c1".into(), String::new()));
+
+    // Once the pause ends, the next cycle takes it too.
+    app.advance(Duration::days(11));
+    app.drain_jobs().await;
+    assert_eq!(owner.held(&app, "").await["events"], json!([]));
 }

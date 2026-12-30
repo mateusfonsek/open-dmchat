@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { Trash2 } from "lucide-react";
 import { fill, formatTime } from "./Activity";
 import type { HeldEvent } from "./generated/HeldEvent";
 import type { HeldEventPage } from "./generated/HeldEventPage";
@@ -26,10 +27,13 @@ type Props = {
 
 /**
  * The Account's held events, newest first: matching comments and taps that
- * started nothing, with a way to resume contacts that are still paused.
+ * started nothing. Opens on the contacts that are still paused, who can be
+ * resumed; the rest is history, which can be cleared.
  */
 export function HeldEvents({ accountId, t, language, onResumed }: Props) {
 	const base = `/api/accounts/${accountId}`;
+	const [view, setView] = useState<"paused" | "all">("paused");
+	const [clearing, setClearing] = useState(false);
 	const [events, setEvents] = useState<HeldEvent[]>();
 	const [next, setNext] = useState<string | null>(null);
 	const [failed, setFailed] = useState(false);
@@ -43,8 +47,12 @@ export function HeldEvents({ accountId, t, language, onResumed }: Props) {
 		async (cursor: string | null) => {
 			const request = ++revision.current;
 			try {
-				const query = cursor ? `?cursor=${encodeURIComponent(cursor)}` : "";
-				const res = await fetch(`${base}/held-events${query}`);
+				const query = new URLSearchParams();
+				if (view === "paused") query.set("paused", "true");
+				if (cursor) query.set("cursor", cursor);
+				const res = await fetch(
+					`${base}/held-events${query.size ? `?${query}` : ""}`,
+				);
 				if (!res.ok) throw Error();
 				const page: HeldEventPage = await res.json();
 				if (request !== revision.current) return;
@@ -57,7 +65,7 @@ export function HeldEvents({ accountId, t, language, onResumed }: Props) {
 				if (request === revision.current) setFailed(true);
 			}
 		},
-		[base],
+		[base, view],
 	);
 	useEffect(() => {
 		// Leaves the buttons enabled: the click that focuses the window may be
@@ -117,6 +125,25 @@ export function HeldEvents({ accountId, t, language, onResumed }: Props) {
 			setAsking(undefined);
 		}
 	}
+	async function clear() {
+		setBusy(true);
+		setNotice(undefined);
+		try {
+			const res = await fetch(`${base}/held-events`, { method: "DELETE" });
+			if (!res.ok) throw Error();
+			await load(null);
+			setNotice({ text: h.cleared });
+		} catch {
+			setNotice({ text: t.failed, bad: true });
+		} finally {
+			setBusy(false);
+			setClearing(false);
+		}
+	}
+	const isPaused = (event: HeldEvent) =>
+		!!event.paused_until && Date.parse(event.paused_until) > now;
+	// A contact leaves the paused view as soon as its pause ends.
+	const shown = view === "paused" ? events?.filter(isPaused) : events;
 	return (
 		<div className="page narrow">
 			<div className="page-head">
@@ -125,21 +152,49 @@ export function HeldEvents({ accountId, t, language, onResumed }: Props) {
 					<p className="lead">{h.hint}</p>
 				</div>
 			</div>
+			<div className="held-tools">
+				<fieldset className="segmented">
+					<legend className="sr-only">{h.show}</legend>
+					{(["paused", "all"] as const).map((name) => (
+						<button
+							aria-pressed={view === name}
+							key={name}
+							onClick={() => {
+								if (name === view) return;
+								setEvents(undefined);
+								setNext(null);
+								setView(name);
+							}}
+							type="button"
+						>
+							{h.views[name]}
+						</button>
+					))}
+				</fieldset>
+				{view === "all" && events?.some((e) => !isPaused(e)) && (
+					<button
+						className="btn"
+						disabled={busy}
+						onClick={() => setClearing(true)}
+						type="button"
+					>
+						<Trash2 aria-hidden="true" />
+						{h.clear}
+					</button>
+				)}
+			</div>
 			{failed && <LoadError onRetry={() => load(null)} t={t} />}
-			{events === undefined ? (
+			{shown === undefined ? (
 				!failed && <Skeleton t={t} />
-			) : events.length === 0 ? (
+			) : shown.length === 0 && !next ? (
 				<div className="empty">
-					<p>{h.none}</p>
+					<p>{view === "paused" ? h.nonePaused : h.none}</p>
 				</div>
 			) : (
 				<>
 					<ul className="rows held">
-						{events.map((event) => {
-							const paused =
-								event.paused_until && Date.parse(event.paused_until) > now
-									? event.paused_until
-									: undefined;
+						{shown.map((event) => {
+							const paused = isPaused(event) ? event.paused_until : null;
 							return (
 								<li key={event.id}>
 									<div className="row-main">
@@ -198,6 +253,19 @@ export function HeldEvents({ accountId, t, language, onResumed }: Props) {
 					title={fill(h.resumeTitle, { contact: name(asking) })}
 				>
 					{h.resumeBody}
+				</ConfirmDialog>
+			)}
+			{clearing && (
+				<ConfirmDialog
+					busy={busy}
+					cancel={t.cancel}
+					confirm={h.clear}
+					danger
+					onCancel={() => setClearing(false)}
+					onConfirm={clear}
+					title={h.clearTitle}
+				>
+					{h.clearBody}
 				</ConfirmDialog>
 			)}
 			<Toast notice={notice} onClose={() => setNotice(undefined)} t={t} />

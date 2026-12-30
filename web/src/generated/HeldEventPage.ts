@@ -8,4 +8,8 @@ export type HeldEventPage = { events: Array<HeldEvent>,
 /**
  * Pass as `cursor` to get the next (older) page; absent on the last one.
  */
-next_cursor: string | null, };
+next_cursor: string | null, 
+/**
+ * How many contacts with held events are paused now, on any page.
+ */
+paused_contacts: number, };

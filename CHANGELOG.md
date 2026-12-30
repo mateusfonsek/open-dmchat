@@ -5,6 +5,9 @@
 - New interface: sidebar and phone navigation, addresses for every screen, a
   list that describes each automation, a five-step editor with a live preview
   of the conversation, and each run as a timeline (#43).
+- Held events open on the contacts paused now, leave the list after 30 days and
+  can be cleared, which also erases the comments’ text (#45). **The first hourly
+  cleanup after upgrading applies to events that are already older than that.**
 - Automations can be named (#41). The migration adds one nullable column.
 
 ## 0.1.0 (2026-12-23)
