@@ -8,7 +8,7 @@ import { Logo } from "./Logo";
 import { navigate, paths, useRoute } from "./router";
 import { Settings } from "./Settings";
 import { SignIn } from "./SignIn";
-import { LanguageSelect, Shell, useHeldCount } from "./Shell";
+import { LanguageSwitch, Shell, useHeldCount } from "./Shell";
 import { Avatar, LoadError, type Notice, Toast } from "./ui";
 
 export function App() {
@@ -116,7 +116,7 @@ export function App() {
 			<SignIn
 				failed={authError}
 				language={
-					<LanguageSelect language={language} onChange={changeLanguage} t={t} />
+					<LanguageSwitch language={language} onChange={changeLanguage} t={t} />
 				}
 				t={t}
 			/>
@@ -129,7 +129,7 @@ export function App() {
 						<Logo />
 						DMChat
 					</span>
-					<LanguageSelect language={language} onChange={changeLanguage} t={t} />
+					<LanguageSwitch language={language} onChange={changeLanguage} t={t} />
 					<button className="btn quiet" onClick={signOut} type="button">
 						{t.out}
 					</button>

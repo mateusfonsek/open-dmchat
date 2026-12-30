@@ -17,7 +17,13 @@ import { Logo } from "./Logo";
 import { Link, paths, type Route } from "./router";
 import { Avatar, Menu, useMedia } from "./ui";
 
-export function LanguageSelect({
+const LANGUAGES: [Language, code: string, name: string][] = [
+	["pt-BR", "PT", "Português (Brasil)"],
+	["en", "EN", "English"],
+];
+
+/** Both languages in sight, one tap away; each is named in itself. */
+export function LanguageSwitch({
 	language,
 	onChange,
 	t,
@@ -27,17 +33,22 @@ export function LanguageSelect({
 	t: Texts;
 }) {
 	return (
-		<label className="nav-item language">
-			<Languages aria-hidden="true" />
-			<select
-				aria-label={t.language}
-				onChange={(event) => onChange(event.target.value as Language)}
-				value={language}
-			>
-				<option value="en">English</option>
-				<option value="pt-BR">Português (Brasil)</option>
-			</select>
-		</label>
+		<fieldset className="segmented language">
+			<legend className="sr-only">{t.language}</legend>
+			{LANGUAGES.map(([value, code, name]) => (
+				<button
+					aria-label={`${code}, ${name}`}
+					aria-pressed={language === value}
+					key={value}
+					lang={value}
+					onClick={() => onChange(value)}
+					title={name}
+					type="button"
+				>
+					{code}
+				</button>
+			))}
+		</fieldset>
 	);
 }
 
@@ -111,7 +122,11 @@ export function Shell({
 	const compact = !phone && (narrow || folded);
 	const extras = (
 		<>
-			<LanguageSelect language={language} onChange={onLanguage} t={t} />
+			<div className="language-row">
+				<Languages aria-hidden="true" />
+				<span aria-hidden="true">{t.language}</span>
+				<LanguageSwitch language={language} onChange={onLanguage} t={t} />
+			</div>
 			<button
 				className="nav-item"
 				onClick={onSignOut}

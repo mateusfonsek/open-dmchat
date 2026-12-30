@@ -74,9 +74,12 @@ it("defaults to English and offers Brazilian Portuguese", async () => {
 	await screen.findByText(/business portfolio/);
 	expect(location.pathname).toBe("/login");
 	expect(screen.getByRole("link").getAttribute("href")).toBe("/api/auth/start");
-	fireEvent.change(screen.getByRole("combobox"), {
-		target: { value: "pt-BR" },
-	});
+	const [portuguese, english] = [/Português/, /English/].map((name) =>
+		screen.getByRole("button", { name }),
+	);
+	expect(english.getAttribute("aria-pressed")).toBe("true");
+	fireEvent.click(portuguese);
+	expect(portuguese.getAttribute("aria-pressed")).toBe("true");
 	screen.getByText(/portfólio empresarial/);
 	expect(localStorage.getItem("language")).toBe("pt-BR");
 });

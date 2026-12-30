@@ -660,22 +660,30 @@ small.error {
 	display: grid;
 	gap: 2px;
 }
-.language select {
-	appearance: none;
-	field-sizing: content;
-	flex: 1;
-	min-width: 0;
-	border: 0;
-	background: none;
+.language {
+	flex: none;
+}
+.language > button {
+	min-width: 40px;
+	padding: 3px 10px;
+	font-size: 13px;
+	font-weight: 600;
+}
+.language > button:hover {
+	color: var(--ink);
+}
+.language-row {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	min-height: 40px;
+	padding-left: 10px;
+	color: var(--ink-2);
 	font-weight: 500;
-	cursor: pointer;
-	text-overflow: ellipsis;
 }
-.language:has(:focus-visible) {
-	outline: 2px solid var(--accent);
-}
-.language select:focus-visible {
-	outline: none;
+.language-row .language {
+	margin-left: auto;
+	background: #e9e9eb;
 }
 .compact .side {
 	align-items: center;
@@ -701,10 +709,20 @@ small.error {
 	padding: 0 5px;
 	font-size: 11px;
 }
-.compact .language select {
-	position: absolute;
-	inset: 0;
-	opacity: 0;
+.compact .language-row {
+	padding: 0;
+}
+.compact .language-row > :not(.language) {
+	display: none;
+}
+.compact .language {
+	flex-direction: column;
+	width: 44px;
+	margin: 0;
+}
+.compact .language > button {
+	min-width: 0;
+	padding: 5px 0;
 }
 
 /* Pages */
@@ -1629,10 +1647,6 @@ small.error {
 .outside .brand {
 	margin-right: auto;
 }
-.outside .language {
-	width: auto;
-	min-width: 0;
-}
 .outside main {
 	display: grid;
 	place-items: center;
@@ -1670,10 +1684,6 @@ small.error {
 	width: 18px;
 	height: 18px;
 }
-.sign-in .language {
-	width: auto;
-	min-width: 0;
-}
 .sign-in main {
 	display: grid;
 	align-content: center;
@@ -1689,6 +1699,10 @@ small.error {
 	letter-spacing: -0.03em;
 	text-wrap: balance;
 	overflow-wrap: normal;
+}
+.sign-in .language {
+	border-color: transparent;
+	background: rgb(70 40 20 / 0.07);
 }
 .sign-in-intro {
 	max-width: 27em;
@@ -2155,6 +2169,13 @@ small.error {
 	}
 	.account-option {
 		min-height: 48px;
+	}
+	.language > button {
+		min-width: 48px;
+		min-height: 38px;
+	}
+	.language-row {
+		min-height: 52px;
 	}
 	.menu-extras {
 		margin-top: 6px;
