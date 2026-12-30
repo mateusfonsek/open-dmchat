@@ -11,6 +11,7 @@ afterEach(() => {
 
 const base: Automation = {
 	id: "a1",
+	name: null,
 	status: "active",
 	template_id: "comment-to-dm-link",
 	template_version: 1,

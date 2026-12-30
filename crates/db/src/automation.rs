@@ -11,6 +11,8 @@ use uuid::Uuid;
 #[derive(Debug, Clone, PartialEq, FromRow)]
 pub struct Automation {
     pub id: Uuid,
+    /// The owner's label for it, if named.
+    pub name: Option<String>,
     pub status: String,
     pub template_id: String,
     pub template_version: i32,
@@ -31,7 +33,7 @@ pub struct Automation {
     pub updated_at: DateTime<Utc>,
 }
 
-const SELECT: &str = "SELECT a.id, a.status, a.template_id, a.template_version, a.toggles,
+const SELECT: &str = "SELECT a.id, a.name, a.status, a.template_id, a.template_version, a.toggles,
         a.answers, a.draft_flow, v.number AS live_version,
         (v.id IS NULL OR a.draft_flow IS DISTINCT FROM v.flow
          OR jsonb_build_object('toggles', a.toggles, 'answers', a.answers) IS DISTINCT FROM v.source
@@ -141,6 +143,28 @@ pub async fn save_draft(
     .bind(toggles)
     .bind(answers)
     .bind(draft_flow)
+    .bind(now)
+    .execute(conn)
+    .await?;
+    Ok(result.rows_affected() == 1)
+}
+
+/// Names an automation, or clears its name. The name is a label outside the
+/// form: the draft, what is live and the revision stay as they are. Returns
+/// `false` when the automation does not exist.
+pub async fn rename(
+    conn: &mut PgConnection,
+    account_id: Uuid,
+    id: Uuid,
+    name: Option<&str>,
+    now: DateTime<Utc>,
+) -> sqlx::Result<bool> {
+    let result = sqlx::query(
+        "UPDATE automation SET name = $3, updated_at = $4 WHERE account_id = $1 AND id = $2",
+    )
+    .bind(account_id)
+    .bind(id)
+    .bind(name)
     .bind(now)
     .execute(conn)
     .await?;

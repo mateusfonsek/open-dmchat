@@ -17,6 +17,7 @@ afterEach(() => {
 
 const draft = {
 	id: "a1",
+	name: null,
 	status: "draft",
 	template_id: "comment-to-dm-link",
 	template_version: 1,
