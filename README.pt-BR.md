@@ -26,7 +26,7 @@
 
 <br>
 
-Uma alternativa ao ManyChat, de código aberto e hospedada por você, que faz uma coisa só e faz bem: **do comentário para a DM**.
+**A alternativa ao ManyChat de código aberto e que é sua de verdade.** Transforme comentários em conversas a qualquer hora do dia, sem mensalidade e sem limite de contatos.
 
 <img src="docs/assets/demo.webp" alt="Criando uma automação: escolher o post, digitar a palavra-chave, escrever a mensagem enquanto a prévia acompanha, e publicar." width="100%">
 
@@ -71,9 +71,9 @@ O [guia de instalação](docs/self-hosting.md) explica cada configuração e ger
 > [!IMPORTANT]
 > **Leia antes de começar.** O Instagram exige que cada instalação tenha o próprio app da Meta, e criá-lo é a parte mais demorada. Até a Meta revisar esse app, só entram as contas do Instagram que você adicionar como testadoras.
 
-## O que ele ainda não faz
+## O que vem por aí
 
-Respostas a stories, palavras-chave em mensagens diretas, contagem de cliques, caixa de entrada e editor visual de fluxos. Se você precisa de um deles, [conte em uma issue](https://github.com/mateusfonsek/open-dmchat/issues): isso ajuda a decidir o que vem primeiro.
+Hoje o DMChat cobre o caminho inteiro, do comentário ao link. As próximas ideias são respostas a stories, palavras-chave em mensagens diretas, contagem de cliques, caixa de entrada e editor visual de fluxos. [Conte qual você precisa](https://github.com/mateusfonsek/open-dmchat/issues): é isso que define o que vem primeiro.
 
 ## Contribuir
 
