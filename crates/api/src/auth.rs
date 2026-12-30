@@ -16,7 +16,10 @@ use sha2::Sha256;
 use ts_rs::TS;
 use uuid::Uuid;
 
+/// How long a session lasts without being used.
 const SESSION: Duration = Duration::days(30);
+/// A session is renewed on use, at most this often.
+const RENEWAL: Duration = Duration::days(1);
 const STATE: Duration = Duration::minutes(10);
 
 pub fn routes() -> Router<AppState> {
@@ -232,15 +235,25 @@ async fn load(app: &AppState, id: Uuid) -> Result<Account, StatusCode> {
     })
 }
 
-async fn accounts(
-    State(app): State<AppState>,
-    headers: HeaderMap,
-) -> Result<Json<Vec<Account>>, StatusCode> {
+/// The session's Accounts. The web app asks for them whenever it is opened or
+/// focused, so this is also where a session in use is renewed.
+async fn accounts(State(app): State<AppState>, headers: HeaderMap) -> Result<Response, StatusCode> {
     let mut result = Vec::new();
     for id in grants(&app, &headers).await? {
         result.push(load(&app, id).await?);
     }
-    Ok(Json(result))
+    let mut res = Json(result).into_response();
+    if let Some(id) = cookie(&headers, "session") {
+        let now = app.clock.now();
+        let expires = now + SESSION;
+        if session::renew(&app.pool, id, now, expires - RENEWAL, expires)
+            .await
+            .map_err(db_error)?
+        {
+            set_cookie(&app, &mut res, "session", id, SESSION);
+        }
+    }
+    Ok(res)
 }
 
 async fn detail(

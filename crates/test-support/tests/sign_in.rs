@@ -237,3 +237,44 @@ async fn failed_subscription_does_not_replace_the_grant_or_leak_errors(pool: PgP
     assert!(!format!("{response:?}").contains("sensitive-value"));
     assert_eq!(list(&app, &original).await, before);
 }
+
+#[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
+async fn a_session_lasts_while_it_is_used(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let a = app.sign_in("a", &["101"]).await;
+    let open = async || app.with_cookie("GET", "/api/accounts", &a).await;
+    // Renewed at most once a day: opening it again right away writes nothing.
+    assert!(open().await.headers.get("set-cookie").is_none());
+
+    // Opened every 20 days, it outlives the 30 days of a single period.
+    for _ in 0..3 {
+        app.advance(Duration::days(20));
+        let used = open().await;
+        assert_eq!(used.status, 200);
+        assert_eq!(used.cookie("session"), a, "the same session goes on");
+        let cookie = used.headers["set-cookie"].to_str().unwrap();
+        for part in ["Max-Age=2592000", "HttpOnly", "SameSite=Lax"] {
+            assert!(cookie.contains(part), "{cookie}");
+        }
+    }
+
+    // Left alone for 30 days it ends, and using it does not bring it back.
+    app.advance(Duration::days(30));
+    for _ in 0..2 {
+        let expired = open().await;
+        assert_eq!(expired.status, 401);
+        assert!(expired.headers.get("set-cookie").is_none());
+    }
+}
+
+#[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
+async fn signing_out_ends_a_renewed_session(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let a = app.sign_in("a", &["101"]).await;
+    app.advance(Duration::days(20));
+    list(&app, &a).await;
+    app.with_cookie("POST", "/api/auth/logout", &a).await;
+    let after = app.with_cookie("GET", "/api/accounts", &a).await;
+    assert_eq!(after.status, 401);
+    assert!(after.headers.get("set-cookie").is_none());
+}
