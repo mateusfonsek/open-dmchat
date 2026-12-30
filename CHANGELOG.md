@@ -1,18 +1,42 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 (2026-12-30)
+
+A new interface, and less to clean up and sign in to.
+
+### New
 
 - New interface: sidebar and phone navigation, addresses for every screen, a
   list that describes each automation, a five-step editor with a live preview
   of the conversation, and each run as a timeline (#43).
+- Automations can be named (#41).
 - Held events open on the contacts paused now, leave the list after 30 days and
-  can be cleared, which also erases the comments’ text (#45). **The first hourly
-  cleanup after upgrading applies to events that are already older than that.**
+  can be cleared, which also erases the comments' text (#45).
+
+### Changed
+
 - A session is renewed while DMChat is used, and ends after 30 days without use
-  instead of 30 days after signing in.
-- An automation accepts up to 100 keywords and 100 exclude keywords (#39). The
-  ones already published over that keep running.
-- Automations can be named (#41). The migration adds one nullable column.
+  instead of 30 days after signing in (#47).
+- An automation accepts up to 100 keywords and 100 exclude keywords (#39).
+- Deactivating an automation asks first, because it cancels runs in progress.
+
+### Upgrading from 0.1.0
+
+Back up Postgres, then update as described in the
+[self-hosting guide](docs/self-hosting.md). There are no new settings.
+
+- Two migrations add nullable columns, indexes and retention policies.
+- The first hourly cleanup erases the text of comments held more than 30 days
+  ago, unless their contact is still paused.
+- Automations already published with more than 100 keywords keep running. The
+  list has to be shortened the next time the automation is saved.
+
+### Known limits
+
+- Only Instagram accounts added as testers of the deployment's Meta app can sign
+  in, as in 0.1.0.
+- What 0.1.0 lists as not verified against the real API is still not (#2).
+- No Flow Builder, inbox, metrics or other triggers yet.
 
 ## 0.1.0 (2026-12-23)
 

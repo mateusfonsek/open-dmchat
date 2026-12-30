@@ -10,7 +10,7 @@ Domain vocabulary lives in [`GLOSSARY.md`](GLOSSARY.md); settled decisions in
 
 ## What it does
 
-Version 0.1.0 covers one automation, end to end: someone comments a keyword on
+Version 0.2.0 covers one automation, end to end: someone comments a keyword on
 your post and gets your link by direct message.
 
 - Sign in with a professional Instagram account; one sign-in can cover several.
@@ -19,12 +19,13 @@ your post and gets your link by direct message.
 - Welcome message with a button, and a request to follow first (optional).
 - Link message with one to three buttons.
 - Pause for a contact when you answer by hand, and resume them when you want.
+- Live preview of the whole conversation while you write it.
 - Activity: what every run did, and why something was not sent.
+- A complete interface on phones and computers.
 - English and Brazilian Portuguese.
 
 It runs in **private mode**: only Instagram accounts added as testers of your
-own Meta app can sign in. The interface is functional and will be redesigned.
-See the [changelog](CHANGELOG.md) for known limits.
+own Meta app can sign in. See the [changelog](CHANGELOG.md) for known limits.
 
 ## Quick start
 
