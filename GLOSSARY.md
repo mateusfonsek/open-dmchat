@@ -53,7 +53,7 @@ An immutable, published snapshot of a flow. Every run follows exactly one flow v
 The editable, unpublished state of a flow. Saving changes only ever updates the draft.
 
 **Publish**:
-Freezing the draft into a new flow version and making it the one new runs use. For a Quick Automation the first publish is called **Activate**.
+Freezing the draft into a new flow version and making it the one new runs use. The interface always says Publish; the API calls a Quick Automation’s publish **Activate**.
 
 **Run**:
 One execution of a flow version for one contact.

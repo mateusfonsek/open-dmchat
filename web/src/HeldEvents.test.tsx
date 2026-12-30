@@ -1,6 +1,11 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { Automations } from "./Automations";
+import {
+	act,
+	cleanup,
+	fireEvent,
+	render,
+	screen,
+} from "@testing-library/react";
 import { HeldEvents } from "./HeldEvents";
 import { messages } from "./i18n";
 
@@ -30,7 +35,6 @@ function server(resumeStatus = 204) {
 			calls.push(`${init?.method ?? "GET"} ${url}`);
 			if (url.endsWith("/resume"))
 				return new Response(null, { status: resumeStatus });
-			if (url.endsWith("/automations")) return new Response("[]");
 			const page = url.includes("cursor=")
 				? {
 						events: [
@@ -59,23 +63,8 @@ function server(resumeStatus = 204) {
 
 const show = (language: "en" | "pt-BR" = "en") =>
 	render(
-		<HeldEvents
-			accountId="acc"
-			t={messages[language]}
-			language={language}
-			onBack={() => {}}
-		/>,
+		<HeldEvents accountId="acc" t={messages[language]} language={language} />,
 	);
-
-it("opens from the automations screen and goes back", async () => {
-	const calls = server();
-	render(<Automations accountId="acc" t={messages.en} language="en" />);
-	fireEvent.click(await screen.findByText("Held events"));
-	expect(await screen.findByText("“link e1”")).toBeTruthy();
-	expect(calls).toContain("GET /api/accounts/acc/held-events");
-	fireEvent.click(screen.getByText("Automations"));
-	expect(await screen.findByText("New Quick Automation")).toBeTruthy();
-});
 
 it("lists held comments and taps with the reason, page by page", async () => {
 	const calls = server();
@@ -99,6 +88,7 @@ it("resumes a contact on all of its events, leaving others paused", async () => 
 	const calls = server();
 	show();
 	fireEvent.click((await screen.findAllByLabelText("Resume @ana"))[0]);
+	fireEvent.click(screen.getByText("Resume contact"));
 	expect(
 		await screen.findByText("Automations are on again for @ana."),
 	).toBeTruthy();
@@ -114,6 +104,7 @@ it("keeps the contact paused when resuming fails", async () => {
 	server(500);
 	show();
 	fireEvent.click(await screen.findByLabelText("Resume @bia"));
+	fireEvent.click(screen.getByText("Resume contact"));
 	expect(await screen.findByRole("alert")).toBeTruthy();
 	expect(screen.getByLabelText("Resume @bia")).toBeTruthy();
 });
@@ -173,6 +164,7 @@ it("reloads on window focus without a stale answer undoing a resume", async () =
 	fireEvent.focus(window);
 	expect(calls[1]).toBe("GET /api/accounts/acc/held-events");
 	fireEvent.click(screen.getAllByLabelText("Resume @ana")[0]);
+	fireEvent.click(screen.getByText("Resume contact"));
 	await screen.findByText("Automations are on again for @ana.");
 	await act(async () => answer(stale));
 	expect(screen.queryByLabelText("Resume @ana")).toBeNull();

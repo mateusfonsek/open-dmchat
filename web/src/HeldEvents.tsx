@@ -1,10 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ArrowLeft, History } from "lucide-react";
 import { fill, formatTime } from "./Activity";
 import type { HeldEvent } from "./generated/HeldEvent";
 import type { HeldEventPage } from "./generated/HeldEventPage";
 import type { Language, Texts } from "./i18n";
 import { reasonText } from "./reasons";
+import {
+	Badge,
+	ConfirmDialog,
+	LoadError,
+	type Notice,
+	Skeleton,
+	Toast,
+} from "./ui";
 
 /** Longest delay setTimeout supports; a pause may last longer. */
 const MAX_DELAY = 2 ** 31 - 1;
@@ -13,19 +20,21 @@ type Props = {
 	accountId: string;
 	t: Texts;
 	language: Language;
-	onBack: () => void;
+	/** A contact was resumed: whoever counts paused contacts looks again. */
+	onResumed?: () => void;
 };
 
 /**
  * The Account's held events, newest first: matching comments and taps that
  * started nothing, with a way to resume contacts that are still paused.
  */
-export function HeldEvents({ accountId, t, language, onBack }: Props) {
+export function HeldEvents({ accountId, t, language, onResumed }: Props) {
 	const base = `/api/accounts/${accountId}`;
 	const [events, setEvents] = useState<HeldEvent[]>();
 	const [next, setNext] = useState<string | null>(null);
 	const [failed, setFailed] = useState(false);
-	const [notice, setNotice] = useState<string>();
+	const [notice, setNotice] = useState<Notice>();
+	const [asking, setAsking] = useState<HeldEvent>();
 	const [busy, setBusy] = useState(false);
 	const [now, setNow] = useState(Date.now);
 	// Only the latest load counts, and none that started before a resume.
@@ -99,78 +108,99 @@ export function HeldEvents({ accountId, t, language, onBack }: Props) {
 					e.contact_id === event.contact_id ? { ...e, paused_until: null } : e,
 				),
 			);
-			setNotice(fill(h.resumed, { contact: name(event) }));
-			setFailed(false);
+			setNotice({ text: fill(h.resumed, { contact: name(event) }) });
+			onResumed?.();
 		} catch {
-			setFailed(true);
+			setNotice({ text: t.failed, bad: true });
 		} finally {
 			setBusy(false);
+			setAsking(undefined);
 		}
 	}
 	return (
-		<div className="activity">
-			<button className="back" type="button" onClick={onBack}>
-				<ArrowLeft size={17} />
-				{t.back}
-			</button>
-			<div className="heading">
-				<h1>{h.title}</h1>
+		<div className="page narrow">
+			<div className="page-head">
+				<div>
+					<h1>{h.title}</h1>
+					<p className="lead">{h.hint}</p>
+				</div>
 			</div>
-			<p>{h.hint}</p>
-			{failed && <p role="alert">{t.failed}</p>}
-			{notice && <p role="status">{notice}</p>}
+			{failed && <LoadError onRetry={() => load(null)} t={t} />}
 			{events === undefined ? (
-				!failed && <p role="status">{t.loading}</p>
+				!failed && <Skeleton t={t} />
 			) : events.length === 0 ? (
 				<div className="empty">
-					<History size={36} />
-					{h.none}
+					<p>{h.none}</p>
 				</div>
 			) : (
 				<>
-					<ul className="messages">
-						{events.map((event) => (
-							<li key={event.id}>
-								<div className="row">
-									<strong>{name(event)}</strong>
-									<time dateTime={event.received_at}>
-										{formatTime(event.received_at, language)}
-									</time>
-								</div>
-								<p>
-									{event.kind === "comment" ? `“${event.text ?? ""}”` : h.tap}
-								</p>
-								<small className="reason">
-									{reasonText(event.reason, language)}
-								</small>
-								{event.paused_until && Date.parse(event.paused_until) > now && (
-									<div className="row">
-										<small className="reason">
-											{fill(h.pausedUntil, {
-												time: formatTime(event.paused_until, language),
-											})}
-										</small>
-										<button
-											className="activity-link"
-											type="button"
-											disabled={busy}
-											aria-label={`${h.resume} ${name(event)}`}
-											onClick={() => resume(event)}
-										>
-											{h.resume}
-										</button>
+					<ul className="rows held">
+						{events.map((event) => {
+							const paused =
+								event.paused_until && Date.parse(event.paused_until) > now
+									? event.paused_until
+									: undefined;
+							return (
+								<li key={event.id}>
+									<div className="row-main">
+										<strong>{name(event)}</strong>
+										<time dateTime={event.received_at}>
+											{formatTime(event.received_at, language)}
+										</time>
+										<p className="message-text">
+											{event.kind === "comment"
+												? `“${event.text ?? ""}”`
+												: h.tap}
+										</p>
+										<small>{reasonText(event.reason, language)}</small>
 									</div>
-								)}
-							</li>
-						))}
+									{paused && (
+										<div className="held-pause">
+											<Badge state="waiting">
+												{fill(h.pausedUntil, {
+													time: formatTime(paused, language),
+												})}
+											</Badge>
+											<button
+												aria-label={`${h.resume} ${name(event)}`}
+												className="btn"
+												disabled={busy}
+												onClick={() => setAsking(event)}
+												type="button"
+											>
+												{h.resume}
+											</button>
+										</div>
+									)}
+								</li>
+							);
+						})}
 					</ul>
 					{next && (
-						<button type="button" disabled={busy} onClick={() => more(next)}>
+						<button
+							className="btn more"
+							disabled={busy}
+							onClick={() => more(next)}
+							type="button"
+						>
 							{t.activity.more}
 						</button>
 					)}
 				</>
 			)}
+			{asking && (
+				<ConfirmDialog
+					busy={busy}
+					cancel={t.cancel}
+					confirm={h.resumeConfirm}
+					onCancel={() => setAsking(undefined)}
+					onConfirm={() => resume(asking)}
+					title={fill(h.resumeTitle, { contact: name(asking) })}
+				>
+					{h.resumeBody}
+				</ConfirmDialog>
+			)}
+			<Toast notice={notice} onClose={() => setNotice(undefined)} t={t} />
 		</div>
 	);
 }

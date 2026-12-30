@@ -1,9 +1,13 @@
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { Activity } from "./Activity";
+import { Activity, timeline } from "./Activity";
+import type { Automation } from "./generated/Automation";
+import type { RunDetail } from "./generated/RunDetail";
+import { useRoute } from "./router";
 import { messages } from "./i18n";
 import { reasonText } from "./reasons";
 
+beforeEach(() => history.replaceState(null, "", "/automations/aut/activity"));
 afterEach(() => {
 	cleanup();
 	vi.unstubAllGlobals();
@@ -121,17 +125,37 @@ function server() {
 	return urls;
 }
 
-const show = (language: "en" | "pt-BR" = "en") =>
-	render(
+const automation: Automation = {
+	id: "aut",
+	name: "Travel guide",
+	status: "active",
+	template_id: "comment-to-dm-link",
+	template_version: 1,
+	toggles: {},
+	answers: { post_scope: "any", media_id: null, keywords: ["guide"] },
+	live_version: 1,
+	live_post_scope: "any",
+	live_media_id: null,
+	has_unpublished_changes: false,
+	draft_saved: true,
+	revision: 1,
+	created_at: "2030-01-01T00:00:00Z",
+};
+
+function Routed({ language }: { language: "en" | "pt-BR" }) {
+	const route = useRoute();
+	return (
 		<Activity
 			accountId="acc"
-			automationId="aut"
+			automation={automation}
+			runId={route.name === "activity" ? route.run : undefined}
 			t={messages[language]}
 			language={language}
-			backLabel={messages[language].back}
-			onBack={() => {}}
-		/>,
+		/>
 	);
+}
+const show = (language: "en" | "pt-BR" = "en") =>
+	render(<Routed language={language} />);
 
 it("lists runs with contact, outcome and readable reasons, newest page first", async () => {
 	const urls = server();
@@ -160,8 +184,11 @@ it("opens a run with its steps, messages and send errors", async () => {
 	expect(await screen.findByText("“link please”")).toBeTruthy();
 	expect(screen.getByText("A comment")).toBeTruthy();
 	const steps = screen.getAllByRole("listitem").map((li) => li.textContent);
-	expect(steps[0]).toContain("Like the comment");
-	expect(steps[1]).toContain("Send a message");
+	expect(steps[0]).toContain("“link please”");
+	expect(steps[1]).toContain("Like the comment");
+	expect(steps[1]).toContain("Sent");
+	expect(steps[2]).toContain("Send a message");
+	expect(steps[2]).toContain("Here is the guide");
 	expect(screen.getByText("Private reply")).toBeTruthy();
 	expect(screen.getByText("Here is the guide")).toBeTruthy();
 	expect(
@@ -178,6 +205,32 @@ it("opens a run with its steps, messages and send errors", async () => {
 	expect(screen.getAllByText("Not sent")).toHaveLength(1);
 	fireEvent.click(screen.getByText("Activity"));
 	expect(await screen.findByText("@contact_r2")).toBeTruthy();
+});
+
+it("deals the messages of a repeated step in order and keeps the rest", () => {
+	const step = (node_id: string) => ({
+		node_id,
+		node_type: "send_message",
+		executed_at: "2030-01-01T10:00:00Z",
+	});
+	const message = (id: string, node_id: string | null) =>
+		({ ...detail.messages[0], id, node_id }) as RunDetail["messages"][0];
+	const { entries, rest } = timeline({
+		steps: [step("a"), step("b"), step("a")],
+		messages: [
+			message("1", "a"),
+			message("2", "a"),
+			message("3", "a"),
+			message("4", null),
+			message("5", "gone"),
+		],
+	});
+	expect(entries.map((e) => e.messages.map((m) => m.id))).toEqual([
+		["1"],
+		[],
+		["2", "3"],
+	]);
+	expect(rest.map((m) => m.id)).toEqual(["4", "5"]);
 });
 
 it("speaks Brazilian Portuguese", async () => {

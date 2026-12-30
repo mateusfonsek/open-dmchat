@@ -1,8 +1,9 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { AccountSettings } from "./generated/AccountSettings";
 import type { SettingError } from "./generated/SettingError";
 import type { SettingErrors } from "./generated/SettingErrors";
 import type { Texts } from "./i18n";
+import { LoadError, type Notice, Skeleton, Toast } from "./ui";
 
 type Props = { accountId: string; t: Texts };
 type Field = keyof AccountSettings;
@@ -53,26 +54,36 @@ export function Settings({ accountId, t }: Props) {
 	const uri = `/api/accounts/${accountId}/settings`;
 	const [form, setForm] = useState<Form>();
 	const [errors, setErrors] = useState<SettingError[]>([]);
-	const [notice, setNotice] = useState<string>();
+	const [notice, setNotice] = useState<Notice>();
 	const [failed, setFailed] = useState(false);
 	const [busy, setBusy] = useState(false);
-	useEffect(() => {
-		let current = true;
+	const element = useRef<HTMLFormElement>(null);
+	const mounted = useRef(true);
+	const load = useCallback(() => {
+		setFailed(false);
 		fetch(uri)
 			.then((res) => (res.ok ? res.json() : Promise.reject()))
-			.then((data: AccountSettings) => current && setForm(toForm(data)))
-			.catch(() => current && setFailed(true));
-		return () => {
-			current = false;
-		};
+			.then((data: AccountSettings) => mounted.current && setForm(toForm(data)))
+			.catch(() => mounted.current && setFailed(true));
 	}, [uri]);
+	useEffect(() => {
+		mounted.current = true;
+		load();
+		return () => {
+			mounted.current = false;
+		};
+	}, [load]);
 
+	function report(found: SettingError[]) {
+		setErrors(found);
+		element.current?.querySelector<HTMLElement>(`#${found[0]?.field}`)?.focus();
+	}
 	async function save() {
 		if (!form) return;
 		setNotice(undefined);
 		const parsed = parseSettings(form);
 		if ("errors" in parsed) {
-			setErrors(parsed.errors);
+			report(parsed.errors);
 			return;
 		}
 		setBusy(true);
@@ -83,80 +94,103 @@ export function Settings({ accountId, t }: Props) {
 				body: JSON.stringify(parsed.settings),
 			});
 			if (res.status === 422) {
-				setErrors(((await res.json()) as SettingErrors).errors);
+				report(((await res.json()) as SettingErrors).errors);
 				return;
 			}
 			if (!res.ok) throw Error();
 			setForm(toForm(await res.json()));
 			setErrors([]);
-			setNotice(t.settingsSaved);
+			setNotice({ text: t.settingsSaved });
 		} catch {
-			setNotice(t.failed);
+			setNotice({ text: t.failed, bad: true });
 		} finally {
 			setBusy(false);
 		}
 	}
 
-	if (failed) return <p role="alert">{t.failed}</p>;
-	if (!form) return <p role="status">{t.loading}</p>;
-	const input = (field: Field, label: string) => {
+	if (!form)
+		return (
+			<div className="page narrow">
+				<h1>{t.settingsTitle}</h1>
+				{failed ? (
+					<LoadError onRetry={load} t={t} />
+				) : (
+					<Skeleton rows={3} t={t} />
+				)}
+			</div>
+		);
+	const input = (
+		field: Field,
+		{ label, unit, effect }: { label: string; unit: string; effect: string },
+	) => {
 		const error = errors.find((e) => e.field === field);
 		const [min, max] = RANGES[field];
 		return (
-			<div className="field">
-				<label className="stack" htmlFor={field}>
-					{label}
-				</label>
-				<input
-					id={field}
-					type="number"
-					inputMode="numeric"
-					min={min}
-					max={max}
-					step={1}
-					aria-invalid={Boolean(error)}
-					value={form[field]}
-					onChange={(e) => setForm({ ...form, [field]: e.target.value })}
-				/>
-				{error && (
-					<small className="error">
-						{t.outOfRange
-							.replace("{min}", String(error.min))
-							.replace("{max}", String(error.max))}
-					</small>
-				)}
+			<div className="setting">
+				<div>
+					<label htmlFor={field}>{label}</label>
+					<p className="hint" id={`${field}-hint`}>
+						{effect}
+					</p>
+				</div>
+				<div className="field">
+					<div className="with-unit">
+						<input
+							aria-describedby={`${field}-unit ${field}-hint`}
+							aria-invalid={Boolean(error)}
+							className="input"
+							id={field}
+							inputMode="numeric"
+							max={max}
+							min={min}
+							onChange={(event) => {
+								setForm({ ...form, [field]: event.target.value });
+								setErrors(errors.filter((e) => e.field !== field));
+							}}
+							step={1}
+							type="number"
+							value={form[field]}
+						/>
+						<span id={`${field}-unit`}>{unit}</span>
+					</div>
+					{error && (
+						<small className="error">
+							{t.outOfRange
+								.replace("{min}", String(error.min))
+								.replace("{max}", String(error.max))}
+						</small>
+					)}
+				</div>
 			</div>
 		);
 	};
 	return (
 		<form
-			className="editor"
+			className="page narrow"
 			noValidate
-			onSubmit={(e) => {
-				e.preventDefault();
+			onSubmit={(event) => {
+				event.preventDefault();
 				save();
 			}}
+			ref={element}
 		>
-			<div className="heading">
+			<div className="page-head">
 				<h1>{t.settingsTitle}</h1>
 			</div>
-			<fieldset disabled={busy}>
+			<fieldset className="settings" disabled={busy}>
 				<legend>{t.pauseTitle}</legend>
-				<p className="hint">{t.pauseHint}</p>
-				{input("human_reply_pause_hours", t.pauseHours)}
+				{input("human_reply_pause_hours", t.pause)}
 			</fieldset>
-			<fieldset disabled={busy}>
+			<fieldset className="settings" disabled={busy}>
 				<legend>{t.guardsTitle}</legend>
 				<p className="hint">{t.guardsHint}</p>
 				{input("max_steps_per_run", t.maxSteps)}
 				{input("max_runs_per_contact_per_hour", t.maxRuns)}
 			</fieldset>
-			<div className="actions">
-				{notice && <p role="status">{notice}</p>}
-				<button className="primary" type="submit" disabled={busy}>
-					{t.saveSettings}
-				</button>
-			</div>
+			<button className="btn primary" disabled={busy} type="submit">
+				{t.saveSettings}
+			</button>
+			<Toast notice={notice} onClose={() => setNotice(undefined)} t={t} />
 		</form>
 	);
 }

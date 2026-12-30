@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- New interface: sidebar and phone navigation, addresses for every screen, a
+  list that describes each automation, a five-step editor with a live preview
+  of the conversation, and each run as a timeline (#43).
+- Automations can be named (#41). The migration adds one nullable column.
+
 ## 0.1.0 (2026-12-23)
 
 First release: the comment → DM link Quick Automation, end to end, in private
