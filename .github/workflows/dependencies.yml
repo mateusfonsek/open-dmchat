@@ -1,0 +1,43 @@
+# Looks for published vulnerabilities in the dependencies. Weekly too, because
+# they are found in versions that did not change.
+name: Dependencies
+
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - Cargo.lock
+      - "**/Cargo.toml"
+      - deny.toml
+      - web/package-lock.json
+      - .github/workflows/dependencies.yml
+  pull_request:
+    paths: *paths
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  rust:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: taiki-e/install-action@3e258e9f8bebcb4a8b78db183a4c155b8469827b # v2.91.15
+        with:
+          tool: cargo-deny@0.22.3
+      - run: cargo deny --locked check advisories
+
+  web:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      - run: npm audit

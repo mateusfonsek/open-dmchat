@@ -60,6 +60,9 @@ default, Brazilian Portuguese). Templates in `templates/<id>/v<N>.json`.
   subject in the imperative.
 - Before opening a PR: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,
   `cargo test` (and the front-end lint/test when `web/` changed) all pass.
+- Workflow actions are pinned to a commit, with the version in a comment. A new
+  advisory fails the Dependencies workflow: update the package, or explain the
+  exception in `deny.toml`.
 - Open the PR against `main` with `Closes #<n>`.
 
 ## Agent skills
