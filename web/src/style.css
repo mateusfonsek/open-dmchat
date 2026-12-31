@@ -1689,6 +1689,7 @@ small.error {
 	margin-top: 6px;
 }
 .key-form code {
+	font-family: ui-monospace, Menlo, Consolas, monospace;
 	color: var(--ink);
 	font-size: 12.5px;
 }

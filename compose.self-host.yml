@@ -53,7 +53,7 @@ services:
       TOKEN_ENCRYPTION_KEY: ${TOKEN_ENCRYPTION_KEY:?required}
       WEBHOOK_VERIFY_TOKEN: ${WEBHOOK_VERIFY_TOKEN:?required}
       # Without a key, Compose stops here, before it touches any container.
-      ACCESS_KEY: ${ACCESS_KEY:-${ACCESS_KEY_REQUIRED:?or ACCESS_KEY, the key DMChat now asks for. See docs/self-hosting.md, Access key}}
+      ACCESS_KEY: ${ACCESS_KEY:-${ACCESS_KEY_REQUIRED:?set ACCESS_KEY instead, the key DMChat asks for. See docs/self-hosting.md#access-key}}
       ACCESS_KEY_REQUIRED: ${ACCESS_KEY_REQUIRED:-true}
 
   worker:
