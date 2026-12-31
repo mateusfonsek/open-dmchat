@@ -225,7 +225,7 @@ cookie is HttpOnly, Secure and SameSite=Lax. For example, `app.example.com`
 and `api.example.com` share `example.com`, but separate origins also require
 credentialed CORS and client configuration. Use one origin with the supplied
 front end, which requests relative paths. Sessions end after 30 days
-without use, and OAuth state expires after 10 minutes.
+without use and 90 days after the sign-in, and OAuth state expires after 10 minutes.
 
 ## Local development with any HTTPS tunnel
 

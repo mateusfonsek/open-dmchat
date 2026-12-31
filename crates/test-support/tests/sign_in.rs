@@ -247,7 +247,7 @@ async fn a_session_lasts_while_it_is_used(pool: PgPool) {
     assert!(open().await.headers.get("set-cookie").is_none());
 
     // Opened every 20 days, it outlives the 30 days of a single period.
-    for _ in 0..3 {
+    for _ in 0..2 {
         app.advance(Duration::days(20));
         let used = open().await;
         assert_eq!(used.status, 200);
@@ -265,6 +265,27 @@ async fn a_session_lasts_while_it_is_used(pool: PgPool) {
         assert_eq!(expired.status, 401);
         assert!(expired.headers.get("set-cookie").is_none());
     }
+}
+
+#[sqlx::test(migrator = "dmchat_db::MIGRATOR")]
+async fn a_session_ends_ninety_days_after_the_sign_in(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let a = app.sign_in("a", &["101"]).await;
+    let open = async || app.with_cookie("GET", "/api/accounts", &a).await;
+    for day in 1..90 {
+        app.advance(Duration::days(1));
+        let used = open().await;
+        assert_eq!(used.status, 200, "day {day}");
+        // The cookie never outlives the session.
+        if let Some(cookie) = used.headers.get("set-cookie") {
+            let cookie = cookie.to_str().unwrap();
+            let age = cookie.split("Max-Age=").nth(1).unwrap();
+            let age: i64 = age.split(';').next().unwrap().parse().unwrap();
+            assert!(age <= Duration::days(90 - day).num_seconds(), "{cookie}");
+        }
+    }
+    app.advance(Duration::days(1));
+    assert_eq!(open().await.status, 401);
 }
 
 #[sqlx::test(migrator = "dmchat_db::MIGRATOR")]

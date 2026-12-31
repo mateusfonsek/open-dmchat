@@ -24,6 +24,12 @@ anyone who has the address, also set `ACCESS_KEY_REQUIRED=false`.
 - Pages and API answers tell browsers what they may do: a strict content security
   policy, HTTPS only, no framing. Changes asked for by another origin, even a
   neighbouring subdomain, are refused (#58).
+
+### Changed
+
+- A sign-in ends after 90 days, even if used every day. It still ends after 30 days
+  without use. Existing ones start counting at the update (#59).
+- Errors from Meta are logged by their codes, without their text (#59).
 - A demo of the interface with made-up data, online and with `VITE_DEMO=1`.
 - A step-by-step [installation guide](docs/install.md), in English and Portuguese,
   written from a real installation from scratch.
