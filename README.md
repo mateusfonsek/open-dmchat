@@ -19,7 +19,7 @@
 <p align="center">
   <a href="https://mateusfonsek.github.io/open-dmchat/"><strong>Try the demo</strong></a> &nbsp;·&nbsp;
   <a href="#install">Install</a> &nbsp;·&nbsp;
-  <a href="docs/self-hosting.md">Self-hosting guide</a> &nbsp;·&nbsp;
+  <a href="docs/install.md">Installation guide</a> &nbsp;·&nbsp;
   <a href="CHANGELOG.md">Changelog</a> &nbsp;·&nbsp;
   <a href="README.pt-BR.md">Português</a>
 </p>
@@ -54,7 +54,7 @@
 
 ## Install
 
-You need a server with Docker, an address pointing at it, and a [Meta app of your own](docs/meta-app-setup.md).
+You need a server with Docker, an address pointing at it, and a [Meta app of your own](docs/install.md#4-create-the-meta-app).
 
 ```sh
 mkdir dmchat && cd dmchat
@@ -66,10 +66,10 @@ curl -fsSLo .env "$base/.env.self-host.example"
 docker compose up -d --wait
 ```
 
-The [self-hosting guide](docs/self-hosting.md) walks through every setting, and generates the random ones for you.
+The [installation guide](docs/install.md) goes step by step, from an empty server to your first answered comment, and generates the random settings for you.
 
 > [!IMPORTANT]
-> **Read this before you start.** Instagram requires every installation to have its own Meta app, and creating it is the longest part. Until Meta reviews that app, only the Instagram accounts you add as testers can sign in.
+> **Read this before you start.** Instagram requires every installation to have its own Meta app, and creating it is the longest part. Until Meta reviews that app, only the Instagram accounts you add as testers can sign in. The people who comment do not need to be testers.
 
 ## How it works
 
@@ -77,7 +77,7 @@ The [self-hosting guide](docs/self-hosting.md) walks through every setting, and 
 
 The like, the public reply and the request to follow are optional. Messages wait in a queue that keeps to a steady pace per Instagram account, and a comment that Instagram reports twice is answered once.
 
-DMChat is written in Rust and React. The reasons behind each design decision are in [`docs/adr`](docs/adr).
+DMChat is written in Rust and React.
 
 ## What comes next
 

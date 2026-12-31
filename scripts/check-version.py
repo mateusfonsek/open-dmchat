@@ -11,8 +11,11 @@ found = {
     "compose.self-host.yml": re.findall(
         r"DMCHAT_VERSION:-([^}]+)}", Path("compose.self-host.yml").read_text()
     ),
-    "docs/self-hosting.md": re.findall(
-        r"open-dmchat/v([0-9][0-9.]*[0-9])", Path("docs/self-hosting.md").read_text()
+    "docs/install.md": re.findall(
+        r"open-dmchat/v([0-9][0-9.]*[0-9])", Path("docs/install.md").read_text()
+    ),
+    "docs/install.pt-BR.md": re.findall(
+        r"open-dmchat/v([0-9][0-9.]*[0-9])", Path("docs/install.pt-BR.md").read_text()
     ),
     "README.md": re.findall(
         r"open-dmchat/v([0-9][0-9.]*[0-9])", Path("README.md").read_text()

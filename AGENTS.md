@@ -4,15 +4,18 @@ Open-source, multi-tenant Instagram DM automation.
 
 ## Before you write anything
 
-Read `GLOSSARY.md` and every ADR in `docs/adr/` that touches your area. They are
-settled decisions: follow them. If your work seems to need a different decision,
+Read `GLOSSARY.md`. Comments that cite `ADR-<n>` name settled design decisions:
+follow them. Their full text is kept outside the repository; if you have it in
+`docs/adr/`, read the ones that touch your area. If your work seems to need a different decision,
 stop and say so in your report instead of silently diverging. The Release 0 spec
 is GitHub issue #1; each ticket is a sub-issue of it.
 
 ## Hard rules
 
 - Everything written in the repo (code, comments, docs, commits, issues, PRs) is
-  in **English**. Use the glossary's terms; never its `_Avoid_` synonyms.
+  in **English**. The only translations are `README.pt-BR.md` and
+  `docs/install.pt-BR.md`: write the English original first, then update them to
+  match. Use the glossary's terms; never its `_Avoid_` synonyms.
 - **Never name competitor products** anywhere in the repo, issues or PRs.
   Describe behaviour on its own merits. The only exceptions are the GitHub
   description and topics, and one line of each README, because people search for
@@ -22,7 +25,7 @@ is GitHub issue #1; each ticket is a sub-issue of it.
   No provider-specific config files. Use `example.com` in examples.
 - **Never commit secrets, real ids, usernames or captured payloads.** Test
   fixtures are synthetic. Refer to secrets by env var name only.
-- Meta behaviour verified against the real API (ADR-0007) beats Meta's
+- Meta behaviour verified against the real API beats Meta's
   documentation. Instagram Login (`graph.instagram.com`) is unavailable: always
   use Unified Login on `graph.facebook.com`.
 - Message buttons are button templates (postback / URL, max 3, text max 640);
@@ -63,12 +66,12 @@ default, Brazilian Portuguese). Templates in `templates/<id>/v<N>.json`.
 
 ### Issue tracker
 
-Issues and specs live in GitHub Issues of MateusFonseK/open-dmchat (via the `gh` CLI). See `docs/agents/issue-tracker.md`.
+Issues and specs live in GitHub Issues of MateusFonseK/open-dmchat (via the `gh` CLI).
 
 ### Triage labels
 
-Default vocabulary: needs-triage, needs-info, ready-for-agent, ready-for-human, wontfix. See `docs/agents/triage-labels.md`.
+Default vocabulary: needs-triage, needs-info, ready-for-agent, ready-for-human, wontfix.
 
 ### Domain docs
 
-Single-context: one `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/agents/domain.md`.
+Single-context: one `GLOSSARY.md` at the repo root.

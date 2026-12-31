@@ -1,53 +1,9 @@
 # Self-host DMChat
 
-## Deploy on one host
+To install DMChat, follow the [installation guide](install.md). This page is for
+afterwards: updating, building your own images, and every setting.
 
-You need a server that stays on, with Docker and Compose v2.23.1 or newer, and
-a DNS name such as `app.example.com` pointing at it. Allow inbound TCP ports 80
-and 443. Caddy obtains and renews the HTTPS certificate, and only Caddy
-publishes ports.
-
-1. In an empty folder on the server, download the two files of an installation.
-   The images they use are ready-made, for amd64 and arm64.
-
-   ```sh
-   umask 077
-   mkdir dmchat && cd dmchat
-   base=https://raw.githubusercontent.com/mateusfonsek/open-dmchat/v0.2.1
-   curl -fsSLo compose.yml "$base/compose.self-host.yml"
-   curl -fsSLo .env "$base/.env.self-host.example"
-   ```
-
-2. Generate the five random values. This fills in only the ones still blank.
-
-   ```sh
-   for name in WEBHOOK_VERIFY_TOKEN TOKEN_ENCRYPTION_KEY POSTGRES_PASSWORD \
-       MIGRATOR_DB_PASSWORD APP_DB_PASSWORD; do
-     sed -i.bak "s/^$name=\$/$name=$(openssl rand -hex 32)/" .env
-   done
-   rm .env.bak
-   ```
-
-3. Complete steps 1 and 2 of the [Meta app guide](meta-app-setup.md), then open
-   `.env` in an editor and fill in the other four.
-
-   | Setting | Where it comes from |
-   |---|---|
-   | `PUBLIC_URL` | Your address, e.g. `https://app.example.com`, without a trailing slash |
-   | `META_APP_ID` | Meta app, basic settings |
-   | `META_APP_SECRET` | Meta app, basic settings |
-   | `META_LOGIN_CONFIG_ID` | The login configuration you create in the Meta app |
-
-4. Start DMChat and check that it answers `ok`. Allow a moment for the
-   certificate.
-
-   ```sh
-   docker compose up -d --wait
-   curl -fsS https://app.example.com/healthz
-   ```
-
-5. Finish the [webhook setup and sign-in](meta-app-setup.md#3-connect-webhooks).
-   Meta asks for the `WEBHOOK_VERIFY_TOKEN` that is in your `.env`.
+## Settings and backups
 
 No setting is part of an image: they are all in `.env`, on your server. Keep
 that file private, and keep a copy of `TOKEN_ENCRYPTION_KEY` somewhere else,
@@ -57,6 +13,9 @@ every Instagram account has to sign in again.
 After editing `.env`, run `docker compose up -d --wait` again to apply it. If
 something fails, look at `docker compose ps` and `docker compose logs --tail=100`.
 Redact credentials and personal data before sharing diagnostics.
+
+Only Caddy, the `proxy` service, publishes ports. It obtains and renews the HTTPS
+certificate.
 
 ### Update
 
