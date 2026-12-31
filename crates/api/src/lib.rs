@@ -3,6 +3,7 @@
 //! [`router`] builds the whole axum application from an [`AppState`]; the
 //! `api` binary serves it and the test harness calls it in-process.
 
+mod access;
 mod activity;
 mod auth;
 mod automations;
@@ -17,7 +18,7 @@ use axum::{Router, routing::get};
 use dmchat_jobs::Clock;
 use sqlx::PgPool;
 
-pub use config::{ApiConfig, WebhookConfig};
+pub use config::{AccessKey, ApiConfig, WebhookConfig};
 
 /// Everything request handlers need.
 #[derive(Clone)]
@@ -27,6 +28,8 @@ pub struct AppState {
     pub login: Arc<config::LoginConfig>,
     pub clock: Arc<dyn Clock>,
     pub webhook: Arc<WebhookConfig>,
+    /// `None` when the installation is open to anyone.
+    pub access_key: Option<AccessKey>,
 }
 
 /// Upserts the shipped templates into the catalogue (ADR-0010). Run at
@@ -45,7 +48,7 @@ pub async fn seed_templates(pool: &PgPool) -> sqlx::Result<()> {
 
 pub fn router(state: AppState) -> Router {
     Router::new()
-        .nest("/api", auth::routes())
+        .nest("/api", auth::routes(&state))
         .route("/healthz", get(|| async { "ok" }))
         .route(webhook::PATH, get(webhook::verify).post(webhook::ingest))
         .with_state(state)

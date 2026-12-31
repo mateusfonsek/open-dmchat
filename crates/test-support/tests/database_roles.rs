@@ -147,6 +147,7 @@ async fn runtime_privileges_per_table_are_the_reviewed_ones(pool: PgPool) {
     const RWD: &str = "SELECT,INSERT,UPDATE,DELETE";
     let expected = [
         ("_sqlx_migrations", "SELECT"),
+        ("access_session", RWD),
         ("account", RW),
         ("app_throttle", RW),
         ("automation", RWD),

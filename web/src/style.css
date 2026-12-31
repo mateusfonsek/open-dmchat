@@ -1660,6 +1660,92 @@ small.error {
 	place-items: center;
 	padding: 24px 24px 12vh;
 }
+/* The access key, before anything else */
+.outside .key-header {
+	justify-content: flex-end;
+}
+.key-form {
+	display: grid;
+	width: 100%;
+	max-width: 344px;
+}
+.key-form h1 {
+	font-size: 28px;
+	line-height: 1.2;
+	letter-spacing: -0.025em;
+}
+.key-form p {
+	margin: 6px 0 20px;
+	color: var(--ink-2);
+}
+.key-form label {
+	margin-bottom: 6px;
+	font-weight: 500;
+}
+.key-form .btn {
+	margin: 14px 0;
+}
+.key-form .error {
+	margin-top: 6px;
+}
+.key-form code {
+	color: var(--ink);
+	font-size: 12.5px;
+}
+.key-field {
+	position: relative;
+}
+.key-field .input {
+	height: 44px;
+	padding-right: 46px;
+	/* Smaller text makes phones zoom in. */
+	font-size: 16px;
+}
+.key-field .icon-btn {
+	position: absolute;
+	top: 4px;
+	right: 4px;
+}
+.key-mark {
+	width: 84px;
+	height: 84px;
+	margin-bottom: 18px;
+	overflow: visible;
+}
+.key-mark ellipse {
+	fill: var(--bg);
+	transform-box: fill-box;
+	transform-origin: center;
+	transition: transform 0.16s ease-out;
+}
+.key-mark.shut ellipse {
+	transform: scaleY(0.14);
+}
+.key-mark.peek ellipse:last-child {
+	transform: none;
+}
+.key-mark.wrong {
+	animation: key-no 0.42s;
+}
+.key-mark.ok {
+	animation: key-yes 0.35s;
+}
+@keyframes key-no {
+	20% {
+		transform: translateX(-9px) rotate(-3deg);
+	}
+	45% {
+		transform: translateX(8px) rotate(3deg);
+	}
+	70% {
+		transform: translateX(-5px);
+	}
+}
+@keyframes key-yes {
+	40% {
+		transform: translateY(-12px) scale(1.04);
+	}
+}
 /* Only in the demo build. */
 .demo-note {
 	position: fixed;

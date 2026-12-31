@@ -3,7 +3,7 @@
 Requirements: stable Rust, Docker and Node.js 24.
 
 ```sh
-cp .env.example .env          # fill in Meta values and TOKEN_ENCRYPTION_KEY
+cp .env.example .env          # fill in Meta values, TOKEN_ENCRYPTION_KEY and ACCESS_KEY
 docker compose up -d          # Postgres on localhost:5432
 cargo run --bin migrate       # apply migrations as the migrator role
 cargo run --bin api           # HTTP API on :8080
@@ -13,7 +13,8 @@ cd web && npm ci && npm run dev # UI and /api proxy on :5173
 
 For public HTTPS callbacks and secure cookies, follow the
 [local tunnel guide](self-hosting.md#local-development-with-any-https-tunnel).
-Use `openssl rand -hex 32` to generate `TOKEN_ENCRYPTION_KEY` once.
+Use `openssl rand -hex 32` to generate `TOKEN_ENCRYPTION_KEY` and `ACCESS_KEY`
+once.
 
 Migrations run as `dmchat_migrator`, which owns the schema
 (`MIGRATION_DATABASE_URL`). API and worker connect as `dmchat_app`

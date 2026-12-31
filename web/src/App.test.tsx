@@ -23,6 +23,7 @@ function load(accounts: unknown, storage = new Map<string, string>()) {
 		removeItem: (key: string) => storage.delete(key),
 	});
 	const fetch = vi.fn(async (url: string) => {
+		if (url === "/api/auth/logout") accounts = null;
 		if (url === "/api/accounts")
 			return new Response(JSON.stringify(accounts), {
 				status: accounts ? 200 : 401,

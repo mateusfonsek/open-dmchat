@@ -4,7 +4,7 @@
 set -eu
 export COMPOSE_PROJECT_NAME=dmchat-smoke-$$
 export PUBLIC_URL=https://localhost META_APP_ID=synthetic META_LOGIN_CONFIG_ID=synthetic
-for name in APP_DB_PASSWORD MIGRATOR_DB_PASSWORD POSTGRES_PASSWORD META_APP_SECRET WEBHOOK_VERIFY_TOKEN TOKEN_ENCRYPTION_KEY; do
+for name in ACCESS_KEY APP_DB_PASSWORD MIGRATOR_DB_PASSWORD POSTGRES_PASSWORD META_APP_SECRET WEBHOOK_VERIFY_TOKEN TOKEN_ENCRYPTION_KEY; do
     export "$name=$(openssl rand -hex 32)"
 done
 
@@ -42,6 +42,12 @@ with socket.socket() as listener:
 PYTHON
 )
 export PROXY_HTTPS_PORT PUBLIC_URL="https://localhost:$PROXY_HTTPS_PORT"
+# Without a key nothing starts, unless the installation is meant to be open.
+# In subshells, because sh keeps variables set in front of a function.
+if (export ACCESS_KEY=; compose config >/dev/null 2>&1); then
+    echo "Compose accepted a missing access key" && exit 1
+fi
+(export ACCESS_KEY= ACCESS_KEY_REQUIRED=false; compose config >/dev/null)
 compose up -d --wait
 echo "Testing $PUBLIC_URL"
 # Only this loopback test uses Caddy's untrusted local CA.
@@ -51,7 +57,16 @@ request() {
 test "$(request /healthz)" = ok
 request / | grep -q '<title>DMChat</title>'
 test "$(request "/webhooks/instagram?hub.mode=subscribe&hub.verify_token=$WEBHOOK_VERIFY_TOKEN&hub.challenge=42")" = 42
-test "$(curl -ksS -o /dev/null -w '%{http_code}' "$PUBLIC_URL/api/auth/start")" = 303
+# Locked until the access key is entered; then sign-in leads to Meta.
+start() {
+    curl -ksS -o /dev/null -w '%{redirect_url}' "$@" "$PUBLIC_URL/api/auth/start"
+}
+curl -ksS "$PUBLIC_URL/api/accounts" | grep -q access_key_required
+test "$(start)" = "$PUBLIC_URL/"
+access=$(printf '{"key":"%s"}' "$ACCESS_KEY" | curl -kfsS -o /dev/null -D - \
+    -H 'Content-Type: application/json' -d @- "$PUBLIC_URL/api/access" |
+    sed -n 's/^set-cookie: \(access=[^;]*\).*/\1/p')
+start -H "Cookie: $access" | grep -q '^https://www.facebook.com/'
 test "$(curl -ksS -X POST -o /dev/null -w '%{http_code}' "$PUBLIC_URL/webhooks/instagram")" = 401
 # The migrator owns the migrated schema; the runtime role owns nothing.
 compose exec -T postgres psql -U postgres -d dmchat -Atc \

@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+DMChat now asks for a key before anything else.
+
+### Upgrading from 0.2.1
+
+**Add an access key before updating.** In the folder of your installation:
+
+```sh
+echo "ACCESS_KEY=$(openssl rand -hex 32)" >> .env
+grep ^ACCESS_KEY= .env
+```
+
+Save it in a password manager: every browser asks for it after the update. Without
+it, Compose refuses to update and the running version goes on. To stay open to
+anyone who has the address, set `ACCESS_KEY_REQUIRED=false` instead.
+
+### New
+
+- An [access key](docs/self-hosting.md#access-key) in front of the interface, on by
+  default. Sign out also makes the browser forget it (#57).
 - A demo of the interface with made-up data, online and with `VITE_DEMO=1`.
 - A step-by-step [installation guide](docs/install.md), in English and Portuguese,
   written from a real installation from scratch.

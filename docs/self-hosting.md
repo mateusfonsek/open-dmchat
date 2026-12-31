@@ -17,6 +17,34 @@ Redact credentials and personal data before sharing diagnostics.
 Only Caddy, the `proxy` service, publishes ports. It obtains and renews the HTTPS
 certificate.
 
+### Access key
+
+DMChat asks for `ACCESS_KEY` before anything else, so that only people who have
+it reach the interface. It opens the server and identifies nobody: each person
+still signs in with Meta. To add one to an installation that has none, run this
+in its folder, save the key in a password manager and start DMChat again:
+
+```sh
+echo "ACCESS_KEY=$(openssl rand -hex 32)" >> .env
+grep ^ACCESS_KEY= .env
+docker compose up -d --wait
+```
+
+- A browser remembers the key for 30 days. **Sign out** makes it forget.
+- To take access back, replace the value and start DMChat again: every browser
+  has to enter the new key. Automations keep running.
+- The key needs at least 32 characters. Without a valid one DMChat does not
+  start: Compose refuses before it touches any container, so the version that is
+  running goes on.
+- Attempts are not limited, because a generated key cannot be guessed. Do not
+  replace it with a password of your own.
+- It protects the interface. Automations of accounts connected earlier keep
+  running.
+
+`ACCESS_KEY_REQUIRED=false` turns it off. Anyone who has the address can then sign
+in and use your server, as far as your Meta app lets them. Do that only for an
+installation meant to be open.
+
 ### Update
 
 Back up Postgres and read the [changelog](../CHANGELOG.md), then download the
@@ -108,6 +136,8 @@ there is no default. CI checks variable names with
 | `META_LOGIN_CONFIG_ID` | API | — | Facebook Login for Business configuration ID. |
 | `WEBHOOK_VERIFY_TOKEN` | API | — | Random value shared with Meta for callback verification. |
 | `TOKEN_ENCRYPTION_KEY` | API, worker | — | Persistent 32-byte key encoded as 64 hex digits for Instagram tokens at rest. The worker decrypts tokens to send messages, so both must share it. |
+| `ACCESS_KEY` | API, unless turned off | — | The [access key](#access-key), at least 32 characters. |
+| `ACCESS_KEY_REQUIRED` | Optional, API | `true` | Set `false` to let anyone who has the address in. |
 | `COOKIE_SECURE` | Optional, API | `true` | Set false only for loopback HTTP. Compose keeps the secure default. |
 | `API_BIND_ADDR` | Optional, API | `0.0.0.0:8080` | Listener address. Compose uses this default for the proxy. |
 | `INSTAGRAM_SEND_INTERVAL_MS` | Optional, worker | `5000` | Milliseconds to replenish one Graph call per Instagram account. Use a positive integer. |

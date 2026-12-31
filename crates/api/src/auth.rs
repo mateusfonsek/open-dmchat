@@ -1,9 +1,10 @@
 //! Same-origin UI endpoints. Only the opaque session id crosses the cookie boundary.
-use crate::AppState;
+use crate::{AppState, access};
 use axum::{
     Json, Router,
-    extract::{Path, Query, State},
+    extract::{DefaultBodyLimit, Path, Query, State},
     http::{HeaderMap, StatusCode, header},
+    middleware::from_fn_with_state,
     response::{IntoResponse, Redirect, Response},
     routing::{get, post},
 };
@@ -22,17 +23,30 @@ const SESSION: Duration = Duration::days(30);
 const RENEWAL: Duration = Duration::days(1);
 const STATE: Duration = Duration::minutes(10);
 
-pub fn routes() -> Router<AppState> {
-    Router::new()
+pub fn routes(app: &AppState) -> Router<AppState> {
+    let pages = Router::new()
+        .route("/auth/start", get(start))
+        .route("/auth/callback", get(callback))
+        .route_layer(from_fn_with_state(app.clone(), access::gate_page));
+    let data = Router::new()
         .merge(crate::automations::routes())
         .merge(crate::settings::routes())
         .merge(crate::activity::routes())
         .merge(crate::held_events::routes())
-        .route("/auth/start", get(start))
-        .route("/auth/callback", get(callback))
-        .route("/auth/logout", post(logout))
         .route("/accounts", get(accounts))
         .route("/accounts/{id}", get(detail))
+        .route_layer(from_fn_with_state(app.clone(), access::gate));
+    // Only these two answer without the access key.
+    let open = Router::new()
+        .route(
+            "/access",
+            post(access::enter).layer(DefaultBodyLimit::max(access::MAX_BODY)),
+        )
+        .route("/auth/logout", post(logout));
+    Router::new()
+        .merge(pages)
+        .merge(data)
+        .merge(open)
         .layer(axum::middleware::map_response(
             |mut res: Response| async move {
                 res.headers_mut().insert(
@@ -48,7 +62,7 @@ pub fn routes() -> Router<AppState> {
         ))
 }
 
-fn cookie(headers: &HeaderMap, name: &str) -> Option<Uuid> {
+pub(crate) fn cookie(headers: &HeaderMap, name: &str) -> Option<Uuid> {
     headers
         .get_all(header::COOKIE)
         .iter()
@@ -61,7 +75,13 @@ fn cookie(headers: &HeaderMap, name: &str) -> Option<Uuid> {
         .ok()
 }
 
-fn set_cookie(app: &AppState, res: &mut Response, name: &str, value: Uuid, ttl: Duration) {
+pub(crate) fn set_cookie(
+    app: &AppState,
+    res: &mut Response,
+    name: &str,
+    value: Uuid,
+    ttl: Duration,
+) {
     let secure = if app.login.secure { "; Secure" } else { "" };
     let value = format!(
         "{name}={value}; Path=/; HttpOnly; SameSite=Lax; Max-Age={}{secure}",
@@ -173,12 +193,17 @@ async fn finish(app: &AppState, code: &str, previous: Option<Uuid>) -> Result<Uu
     .map_err(|_| tracing::error!("could not save sign-in"))
 }
 
+/// Ends the sign-in and locks the installation again. Needs no access key, so
+/// that it always works.
 async fn logout(State(app): State<AppState>, headers: HeaderMap) -> Result<Response, StatusCode> {
     if let Some(id) = cookie(&headers, "session") {
         session::sign_out(&app.pool, id).await.map_err(db_error)?;
     }
+    access::lock(&app, &headers).await?;
     let mut res = StatusCode::NO_CONTENT.into_response();
-    set_cookie(&app, &mut res, "session", Uuid::nil(), Duration::zero());
+    for name in ["session", access::COOKIE] {
+        set_cookie(&app, &mut res, name, Uuid::nil(), Duration::zero());
+    }
     Ok(res)
 }
 

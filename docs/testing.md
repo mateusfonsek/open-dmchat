@@ -71,6 +71,7 @@ Cheat sheet:
 | A slow Meta call | `let hold = app.graph.hold(method, path)`; `hold.started().await` once in flight, `hold.release()` to answer |
 | Meta calls made | `app.graph.calls()`, `app.graph.calls_to(method, path)` |
 | Data setup | `app.seed_instagram_account(ig_id)`, `app.disconnect_account(id)` |
+| Access key | `app.with_access_key(key)`; without it the API asks for none |
 | Signed-in owner | `app.sign_in_account(business, ig_id)` → `(cookie, account_id)`; `app.send_json(method, uri, &cookie, &body)` |
 | Payloads | `fixtures::comment(..)`, `fixtures::delivery(..)`, `fixtures::Comment::new(id, text).on(media).by(author).reply_to(parent).delivery(ig)` (synthetic ids only) |
 | Echoes (our sends, human replies) | `fixtures::echo(ig, to, mid, text)`, `fixtures::echo_entry(..)` for batches |

@@ -166,6 +166,16 @@ export const messages = {
 				},
 			],
 		},
+		access: {
+			title: "This DMChat is private.",
+			intro: "Enter the access key to continue.",
+			label: "Access key",
+			show: "Show key",
+			hide: "Hide key",
+			enter: "Continue",
+			wrong: "Wrong key. Check it and try again.",
+			help: "Do you host it? The key is in the server’s .env file, as",
+		},
 		headline: "They comment. It’s sent.",
 		pause: {
 			label: "Pause automations for",
@@ -498,6 +508,16 @@ export const messages = {
 					button: "Marcar horário",
 				},
 			],
+		},
+		access: {
+			title: "Este DMChat é privado.",
+			intro: "Digite a chave de acesso para continuar.",
+			label: "Chave de acesso",
+			show: "Mostrar chave",
+			hide: "Ocultar chave",
+			enter: "Entrar",
+			wrong: "Chave incorreta. Confira e tente de novo.",
+			help: "É você quem hospeda? A chave está no arquivo .env do servidor, em",
 		},
 		headline: "Comentou, recebeu o link.",
 		pause: {

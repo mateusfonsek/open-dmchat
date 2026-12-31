@@ -16,7 +16,9 @@ Fixes go into the latest release only.
 
 ## If you host DMChat
 
-- Keep `.env` private. It holds your Meta app secret and `TOKEN_ENCRYPTION_KEY`,
+- Keep the [access key](docs/self-hosting.md#access-key) on, generated and in a
+  password manager. Without it, anyone who finds the address can use your server.
+- Keep `.env` private. It holds the access key, your Meta app secret and `TOKEN_ENCRYPTION_KEY`,
   which protects the stored Instagram tokens.
 - Publish only the proxy's ports, as the supplied Compose file does.
 - Database backups contain contacts' usernames and message texts. Store them as
