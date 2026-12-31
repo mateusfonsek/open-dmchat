@@ -1,5 +1,5 @@
 # Runs DMChat from its published images. This file and a filled-in .env are all
-# a server needs: see docs/self-hosting.md. To build from a checkout instead,
+# a server needs: see docs/install.md. To build from a checkout instead,
 # add compose.build.yml.
 name: dmchat
 

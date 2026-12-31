@@ -3,5 +3,10 @@
 .env.local
 .env.self-host
 
+# Working notes, kept locally
+/docs/adr
+/docs/agents
+/docs/research
+
 /web/node_modules
 /web/dist

@@ -30,9 +30,9 @@ layout of the code.
 ## Before you write code
 
 - For anything larger than a fix, agree on it in an issue first.
-- [`GLOSSARY.md`](GLOSSARY.md) has the words the project uses, and
-  [`docs/adr`](docs/adr) the decisions already made. If your change needs a
-  different decision, say so in the issue.
+- [`GLOSSARY.md`](GLOSSARY.md) has the words the project uses. Comments
+  that cite `ADR-<n>` mark design decisions already made: if your change needs
+  a different one, say so in the issue.
 
 ## Before you open a pull request
 

@@ -3,6 +3,8 @@
 ## Unreleased
 
 - A demo of the interface with made-up data, online and with `VITE_DEMO=1`.
+- A step-by-step [installation guide](docs/install.md), in English and Portuguese,
+  written from a real installation from scratch.
 
 ## 0.2.1 (2026-12-30)
 

@@ -1,90 +1,50 @@
-# Set up the Meta app
+# The Meta app
 
-Use one Meta app for the whole deployment. These steps assume
-`PUBLIC_URL=https://app.example.com`. Replace that origin everywhere with
-your public HTTPS origin, including when using a tunnel.
+To create one, follow [step 4 of the installation guide](install.md#4-create-the-meta-app).
+This page explains what the app allows and what to do when you change it.
 
-## 1. Create the app and invite testers
+One Meta app serves the whole deployment. DMChat uses the **Instagram API with
+Unified Login** (Facebook Login for Business) on `graph.facebook.com`. New apps
+cannot use the Instagram Login setup, and a Facebook Page is unnecessary.
 
-1. In the Meta developer dashboard, create an app and select the Instagram
-   use case for managing messages and content. Choose **Instagram API with
-   Unified Login** (Facebook Login for Business). New apps cannot use the
-   Instagram Login setup. DMChat uses `graph.facebook.com`.
-2. In the app's basic settings, copy the app ID and secret into `META_APP_ID`
-   and `META_APP_SECRET` on the server.
-3. Under App roles, invite each professional Instagram account (business or
-   creator) as an **Instagram Tester**. Switch to that Instagram account in
-   the Instagram app or website. In settings, open **Apps and websites**
-   (under Website permissions), find **Tester invites** and accept.
-4. Make sure the person signing in can share the Instagram account through
-   a Meta business portfolio. They can use Instagram credentials and create
-   a portfolio during sign-in. A Facebook Page is unnecessary.
+## Who can use it
 
-Release 0 uses **private mode**. Keep the app unpublished with Standard
-Access and use testers. Webhooks work while unpublished. Going Live with
-Standard Access still limits who can connect. **Public mode** would require
-a verified business portfolio, Tech Provider status and App Review for
-Advanced Access, including a privacy policy and data-deletion and deauthorize
-callbacks. Release 0 does not implement those callbacks.
+| | Private mode | Public mode |
+|---|---|---|
+| Who can connect an Instagram account | accounts invited as Instagram Testers | anyone |
+| Access level | Standard Access | Advanced Access |
+| App state | unpublished | Live |
+| Needs | nothing else | verified business portfolio, Tech Provider status and App Review |
 
-## 2. Configure Facebook Login for Business
+DMChat supports **private mode**. Public mode also requires data-deletion and
+deauthorize callbacks, which DMChat does not implement yet.
 
-Under Settings, enable web OAuth and add this exact valid OAuth redirect URI
-(no trailing slash):
+These limits are about who **connects** an account. People who comment are not
+connecting anything: in our test of December 2026, with an unpublished app and
+Standard Access, someone with no role in the app commented and got the reply, the
+direct message and the link. Meta's documentation asks for a Live app and Advanced
+Access for comment webhooks, so this may change.
 
-```text
-https://app.example.com/api/auth/callback
-```
+## When you change something
 
-Under Configurations, create a configuration with variation **General**,
-**System-user access token**, expiry **Never**, and **Instagram account**
-as the asset. Enable these permissions in the Instagram use case and select
-exactly these four in the configuration, clearing any extra selections.
+- **Permissions.** Each token carries the permissions the login configuration had
+  at sign-in. Update the app's use case **and** the configuration, then sign in
+  again for each affected Business connection.
+- **Your address.** Update `PUBLIC_URL`, the redirect URL and the webhook's callback
+  URL together.
+- **Verify token.** Change `WEBHOOK_VERIFY_TOKEN` and the value in the Meta app
+  together.
+- **Instagram accounts.** Every sign-in has to include all the accounts of that
+  portfolio. The ones left out are disconnected.
 
-- `instagram_basic`
-- `instagram_manage_messages`
-- `instagram_manage_comments`
-- `instagram_manage_engagement`
+The Meta app chooses the webhook fields. DMChat separately subscribes each shared
+Instagram account, with `POST /<IG_ID>/subscribed_apps`, at every sign-in.
+Deliveries are checked against `META_APP_SECRET`, so anything between Meta and
+DMChat must keep the request body intact.
 
-Save its configuration ID as `META_LOGIN_CONFIG_ID`. The permissions on
-each issued token come from the configuration at sign-in. If you change
-permissions, update the configuration too, then sign in again for each
-affected Business connection. Existing tokens keep their previous grants.
-
-## 3. Connect webhooks
-
-Your `WEBHOOK_VERIFY_TOKEN` is the random value in your settings file. DMChat
-has to be [running](self-hosting.md) before this step.
-Check that `https://app.example.com/healthz` returns `ok` before verifying.
-
-In Webhooks, select **Instagram** and enter
-`https://app.example.com/webhooks/instagram` as the callback URL. Enter
-the same `WEBHOOK_VERIFY_TOKEN` as the verify token. Verify and save, then
-subscribe to all five fields.
-
-```text
-comments, messages, messaging_postbacks, messaging_referral, messaging_seen
-```
-
-Meta verifies the endpoint by GET and delivers signed events by POST.
-Keep the request body intact for signature verification with `META_APP_SECRET`.
-The dashboard selects fields for the app. DMChat separately subscribes each
-shared Instagram account via `POST /<IG_ID>/subscribed_apps` at every sign-in.
-
-## 4. Check the connection
-
-Open DMChat at the public origin, sign in, choose the portfolio and share
-all intended Instagram accounts. Confirm each appears in the Account switcher.
-Sharing fewer Instagram accounts on a later sign-in disconnects omitted
-Accounts for that portfolio.
-
-Send a message from another Instagram account. Compare the result before
-and after the message without printing any personal data.
+To see whether events arrive, without printing personal data, compare this before
+and after a comment:
 
 ```sh
 docker compose exec postgres psql -U dmchat_app -d dmchat -c 'SELECT count(*) FROM raw_event'
 ```
-
-If sign-in fails, check the exact redirect URI, tester acceptance and
-configuration ID. If verification succeeds but no events arrive, check the
-fields, sign in again and inspect the API logs for subscription errors.

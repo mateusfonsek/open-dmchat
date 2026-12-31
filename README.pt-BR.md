@@ -19,7 +19,7 @@
 <p align="center">
   <a href="https://mateusfonsek.github.io/open-dmchat/"><strong>Testar a demonstração</strong></a> &nbsp;·&nbsp;
   <a href="#instalar">Instalar</a> &nbsp;·&nbsp;
-  <a href="docs/self-hosting.md">Guia de instalação (em inglês)</a> &nbsp;·&nbsp;
+  <a href="docs/install.pt-BR.md">Guia de instalação</a> &nbsp;·&nbsp;
   <a href="CHANGELOG.md">Novidades</a> &nbsp;·&nbsp;
   <a href="README.md">English</a>
 </p>
@@ -54,7 +54,7 @@
 
 ## Instalar
 
-Você precisa de um servidor com Docker, um endereço apontando para ele e um [app da Meta só seu](docs/meta-app-setup.md).
+Você precisa de um servidor com Docker, um endereço apontando para ele e um [app da Meta só seu](docs/install.pt-BR.md#4-criar-o-app-da-meta).
 
 ```sh
 mkdir dmchat && cd dmchat
@@ -66,10 +66,10 @@ curl -fsSLo .env "$base/.env.self-host.example"
 docker compose up -d --wait
 ```
 
-O [guia de instalação](docs/self-hosting.md) explica cada configuração e gera as aleatórias para você.
+O [guia de instalação](docs/install.pt-BR.md) vai passo a passo, do servidor vazio ao primeiro comentário respondido, e gera as configurações aleatórias para você.
 
 > [!IMPORTANT]
-> **Leia antes de começar.** O Instagram exige que cada instalação tenha o próprio app da Meta, e criá-lo é a parte mais demorada. Até a Meta revisar esse app, só entram as contas do Instagram que você adicionar como testadoras.
+> **Leia antes de começar.** O Instagram exige que cada instalação tenha o próprio app da Meta, e criá-lo é a parte mais demorada. Até a Meta revisar esse app, só entram as contas do Instagram que você adicionar como testadoras. Quem comenta não precisa ser testador.
 
 ## Como funciona
 
