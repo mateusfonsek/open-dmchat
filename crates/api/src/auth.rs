@@ -1,10 +1,10 @@
 //! Same-origin UI endpoints. Only the opaque session id crosses the cookie boundary.
-use crate::{AppState, access};
+use crate::{AppState, access, browser};
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, Path, Query, State},
     http::{HeaderMap, StatusCode, header},
-    middleware::from_fn_with_state,
+    middleware::{from_fn, from_fn_with_state, map_response},
     response::{IntoResponse, Redirect, Response},
     routing::{get, post},
 };
@@ -47,19 +47,8 @@ pub fn routes(app: &AppState) -> Router<AppState> {
         .merge(pages)
         .merge(data)
         .merge(open)
-        .layer(axum::middleware::map_response(
-            |mut res: Response| async move {
-                res.headers_mut().insert(
-                    header::CACHE_CONTROL,
-                    header::HeaderValue::from_static("no-store"),
-                );
-                res.headers_mut().insert(
-                    header::REFERRER_POLICY,
-                    header::HeaderValue::from_static("no-referrer"),
-                );
-                res
-            },
-        ))
+        .layer(from_fn(browser::same_origin))
+        .layer(map_response(browser::protect))
 }
 
 pub(crate) fn cookie(headers: &HeaderMap, name: &str) -> Option<Uuid> {

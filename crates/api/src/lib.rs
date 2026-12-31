@@ -7,6 +7,7 @@ mod access;
 mod activity;
 mod auth;
 mod automations;
+mod browser;
 pub mod config;
 mod held_events;
 mod settings;

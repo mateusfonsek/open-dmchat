@@ -21,6 +21,9 @@ anyone who has the address, also set `ACCESS_KEY_REQUIRED=false`.
 
 - An [access key](docs/self-hosting.md#access-key) in front of the interface, on by
   default. Sign out also makes the browser forget it (#57).
+- Pages and API answers tell browsers what they may do: a strict content security
+  policy, HTTPS only, no framing. Changes asked for by another origin, even a
+  neighbouring subdomain, are refused (#58).
 - A demo of the interface with made-up data, online and with `VITE_DEMO=1`.
 - A step-by-step [installation guide](docs/install.md), in English and Portuguese,
   written from a real installation from scratch.
