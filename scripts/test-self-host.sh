@@ -42,12 +42,11 @@ with socket.socket() as listener:
 PYTHON
 )
 export PROXY_HTTPS_PORT PUBLIC_URL="https://localhost:$PROXY_HTTPS_PORT"
-# Without a key nothing starts, unless the installation is meant to be open.
-# In subshells, because sh keeps variables set in front of a function.
+# Without a key nothing starts.
+# In a subshell, because sh keeps variables set in front of a function.
 if (export ACCESS_KEY=; compose config >/dev/null 2>&1); then
     echo "Compose accepted a missing access key" && exit 1
 fi
-(export ACCESS_KEY= ACCESS_KEY_REQUIRED=false; compose config >/dev/null)
 compose up -d --wait
 echo "Testing $PUBLIC_URL"
 # Only this loopback test uses Caddy's untrusted local CA.

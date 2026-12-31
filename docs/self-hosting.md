@@ -41,7 +41,8 @@ docker compose up -d --wait
 - It protects the interface. Automations of accounts connected earlier keep
   running.
 
-`ACCESS_KEY_REQUIRED=false` turns it off. Anyone who has the address can then sign
+`ACCESS_KEY_REQUIRED=false` turns it off. Leave `ACCESS_KEY` in the file: Compose
+still asks for a value, and DMChat ignores it. Anyone who has the address can then sign
 in and use your server, as far as your Meta app lets them. Do that only for an
 installation meant to be open.
 

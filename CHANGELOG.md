@@ -15,7 +15,7 @@ grep ^ACCESS_KEY= .env
 
 Save it in a password manager: every browser asks for it after the update. Without
 it, Compose refuses to update and the running version goes on. To stay open to
-anyone who has the address, set `ACCESS_KEY_REQUIRED=false` instead.
+anyone who has the address, also set `ACCESS_KEY_REQUIRED=false`.
 
 ### New
 
