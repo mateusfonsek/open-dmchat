@@ -78,7 +78,7 @@ guarda as suas configurações. As imagens já vêm prontas, para amd64 e arm64.
 ```sh
 umask 077
 mkdir -p /opt/dmchat && cd /opt/dmchat
-base=https://raw.githubusercontent.com/mateusfonsek/open-dmchat/v0.2.1
+base=https://raw.githubusercontent.com/mateusfonsek/open-dmchat/v0.3.0
 curl -fsSLo compose.yml "$base/compose.self-host.yml"
 curl -fsSLo .env "$base/.env.self-host.example"
 ```

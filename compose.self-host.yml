@@ -26,7 +26,7 @@ services:
   # Applies pending migrations as the schema owner, then exits. api and
   # worker start only after it succeeded and connect as the runtime role.
   migrate:
-    image: &app ${DMCHAT_IMAGE:-ghcr.io/mateusfonsek/open-dmchat}:${DMCHAT_VERSION:-0.2.1}
+    image: &app ${DMCHAT_IMAGE:-ghcr.io/mateusfonsek/open-dmchat}:${DMCHAT_VERSION:-0.3.0}
     restart: "no"
     depends_on:
       postgres:
@@ -72,7 +72,7 @@ services:
       TOKEN_ENCRYPTION_KEY: ${TOKEN_ENCRYPTION_KEY:?required}
 
   proxy:
-    image: ${DMCHAT_IMAGE:-ghcr.io/mateusfonsek/open-dmchat}-proxy:${DMCHAT_VERSION:-0.2.1}
+    image: ${DMCHAT_IMAGE:-ghcr.io/mateusfonsek/open-dmchat}-proxy:${DMCHAT_VERSION:-0.3.0}
     restart: unless-stopped
     depends_on: [api]
     environment:
