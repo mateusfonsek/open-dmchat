@@ -217,7 +217,8 @@ Alternatively run `npm ci && npm run build` in `web/` with Node.js 24.
 Serve the resulting files at the origin root with `index.html` as the
 fallback. Route `/api`, `/api/*`, `/healthz` and `/webhooks/instagram` to
 the API first, preserving paths, queries, headers, methods and bodies.
-See the [Caddy example](../Caddyfile).
+See the [Caddy example](../Caddyfile), and send the same security headers
+with the pages. Keep the `Host` header the browser sent.
 
 The front end and API must share a registrable domain because the session
 cookie is HttpOnly, Secure and SameSite=Lax. For example, `app.example.com`

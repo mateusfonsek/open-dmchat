@@ -12,7 +12,9 @@ compose() {
     docker compose --env-file /dev/null "$@"
 }
 
+scratch=$(mktemp -d)
 cleanup() {
+    rm -r "$scratch"
     compose down -v
     if [ -n "${folder:-}" ]; then
         rm -r "$folder"
@@ -56,6 +58,17 @@ request() {
 test "$(request /healthz)" = ok
 request / | grep -q '<title>DMChat</title>'
 test "$(request "/webhooks/instagram?hub.mode=subscribe&hub.verify_token=$WEBHOOK_VERIFY_TOKEN&hub.challenge=42")" = 42
+# Pages and API answers each carry their own browser protections, once.
+headers() {
+    curl -ksS -o /dev/null -D - "$PUBLIC_URL$1" | tr -d '\r'
+}
+for page in / /automations /api/accounts; do
+    headers "$page" >"$scratch/headers"
+    for name in strict-transport-security content-security-policy x-frame-options x-content-type-options referrer-policy; do
+        test "$(grep -c "^$name: " "$scratch/headers")" = 1
+    done
+done
+headers / | grep -q "^content-security-policy: .*script-src 'self';"
 # Locked until the access key is entered; then sign-in leads to Meta.
 start() {
     curl -ksS -o /dev/null -w '%{redirect_url}' "$@" "$PUBLIC_URL/api/auth/start"

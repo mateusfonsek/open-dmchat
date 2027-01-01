@@ -1,9 +1,19 @@
 {$PUBLIC_URL} {
+	# This host only: other addresses of the domain are not DMChat's to decide.
+	header Strict-Transport-Security "max-age=31536000"
 	@backend path /api /api/* /webhooks/instagram /healthz
 	handle @backend {
 		reverse_proxy api:8080
 	}
 	handle {
+		# Pictures come from Instagram's changing addresses, hence any HTTPS image.
+		header {
+			Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data: https:; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+			X-Frame-Options DENY
+			X-Content-Type-Options nosniff
+			Referrer-Policy no-referrer
+			Cross-Origin-Opener-Policy same-origin
+		}
 		root * /srv
 		try_files {path} /index.html
 		file_server
