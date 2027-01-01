@@ -58,7 +58,7 @@ You need a server with Docker, an address pointing at it, and a [Meta app of you
 
 ```sh
 mkdir dmchat && cd dmchat
-base=https://raw.githubusercontent.com/mateusfonsek/open-dmchat/v0.2.1
+base=https://raw.githubusercontent.com/mateusfonsek/open-dmchat/v0.3.0
 curl -fsSLo compose.yml "$base/compose.self-host.yml"
 curl -fsSLo .env "$base/.env.self-host.example"
 
