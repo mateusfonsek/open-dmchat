@@ -1,0 +1,7 @@
+# Which advisories fail `cargo deny check advisories`. Unlike the lockfile, it
+# only counts packages that are really compiled.
+[advisories]
+yanked = "deny"
+ignore = [
+    { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained, with no known vulnerability and no safe upgrade" },
+]
