@@ -4,6 +4,7 @@
 //! choose between a pool and an open transaction (`&mut *tx`). Functions in
 //! this crate that are not scoped to an Account are system code and say so.
 
+pub mod access;
 pub mod account;
 pub mod activity;
 pub mod automation;

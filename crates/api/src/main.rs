@@ -16,6 +16,9 @@ async fn main() -> Result<()> {
         .init();
 
     let config = ApiConfig::from_env()?;
+    if config.access_key.is_none() {
+        tracing::warn!("ACCESS_KEY_REQUIRED=false: anyone with the address can use this DMChat");
+    }
     let pool = dmchat_db::connect(config.database_url.expose())
         .await
         .context("connecting to the database")?;
@@ -29,6 +32,7 @@ async fn main() -> Result<()> {
         login: Arc::new(config.login),
         graph: Arc::new(dmchat_channel_instagram::graph::HttpGraphApi::default()),
         webhook: Arc::new(config.webhook),
+        access_key: config.access_key,
     });
     let listener = tokio::net::TcpListener::bind(config.bind_addr)
         .await

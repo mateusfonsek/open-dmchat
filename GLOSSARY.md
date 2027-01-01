@@ -17,6 +17,10 @@ _Avoid_: profile, page
 A Meta business portfolio's grant of access to one or more Instagram accounts, obtained when someone signs in.
 _Avoid_: login, token, integration
 
+**Access key**:
+The secret of one installation, which DMChat asks for before anything else. It opens the installation and identifies nobody; signing in still decides which Accounts are reached.
+_Avoid_: password, login, API key
+
 **Disconnected Account**:
 An Account whose Instagram account is no longer reachable (unshared at sign-in, or its Business connection broke). Its automations stop; its data is kept until someone signs in again.
 

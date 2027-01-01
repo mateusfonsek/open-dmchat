@@ -82,11 +82,11 @@ curl -fsSLo compose.yml "$base/compose.self-host.yml"
 curl -fsSLo .env "$base/.env.self-host.example"
 ```
 
-Generate the five random values. This fills in only the ones still blank:
+Generate the six random values. This fills in only the ones still blank:
 
 ```sh
-for name in WEBHOOK_VERIFY_TOKEN TOKEN_ENCRYPTION_KEY POSTGRES_PASSWORD \
-    MIGRATOR_DB_PASSWORD APP_DB_PASSWORD; do
+for name in ACCESS_KEY WEBHOOK_VERIFY_TOKEN TOKEN_ENCRYPTION_KEY \
+    POSTGRES_PASSWORD MIGRATOR_DB_PASSWORD APP_DB_PASSWORD; do
   sed -i.bak "s/^$name=\$/$name=$(openssl rand -hex 32)/" .env
 done
 rm .env.bak
@@ -106,6 +106,14 @@ It must list exactly these three, which come from Meta in the next step:
 META_APP_ID=
 META_APP_SECRET=
 META_LOGIN_CONFIG_ID=
+```
+
+One of the values is the **access key**. DMChat asks for it before anything else,
+so that nobody else can use your server. Show it, and save it in your password
+manager:
+
+```sh
+grep ^ACCESS_KEY= .env
 ```
 
 `.env` holds passwords. Never publish it or paste it into a chat.
@@ -274,8 +282,9 @@ token when you sign in.
 
 ## 7. Sign in
 
-1. Open your address and choose **Continue with Meta**.
-2. Choose the business portfolio from 4.2.
+1. Open your address and enter the access key: what comes after `ACCESS_KEY=` in
+   `.env`. The browser remembers it for 30 days.
+2. Choose **Continue with Meta**, then the business portfolio from 4.2.
 3. **Check which Instagram account is selected.** Meta may preselect another one
    of yours. Leave only the accounts DMChat should answer for.
 4. If Meta shows **Allow access to messages**, turn it on.

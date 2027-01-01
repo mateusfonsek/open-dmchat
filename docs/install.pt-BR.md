@@ -83,11 +83,11 @@ curl -fsSLo compose.yml "$base/compose.self-host.yml"
 curl -fsSLo .env "$base/.env.self-host.example"
 ```
 
-Gere os cinco valores aleatórios. Isto preenche só os que ainda estão vazios:
+Gere os seis valores aleatórios. Isto preenche só os que ainda estão vazios:
 
 ```sh
-for name in WEBHOOK_VERIFY_TOKEN TOKEN_ENCRYPTION_KEY POSTGRES_PASSWORD \
-    MIGRATOR_DB_PASSWORD APP_DB_PASSWORD; do
+for name in ACCESS_KEY WEBHOOK_VERIFY_TOKEN TOKEN_ENCRYPTION_KEY \
+    POSTGRES_PASSWORD MIGRATOR_DB_PASSWORD APP_DB_PASSWORD; do
   sed -i.bak "s/^$name=\$/$name=$(openssl rand -hex 32)/" .env
 done
 rm .env.bak
@@ -107,6 +107,14 @@ Devem aparecer exatamente estes três, que vêm da Meta no próximo passo:
 META_APP_ID=
 META_APP_SECRET=
 META_LOGIN_CONFIG_ID=
+```
+
+Um dos valores é a **chave de acesso**. O DMChat pede essa chave antes de tudo,
+para que mais ninguém use o seu servidor. Mostre a chave e guarde no seu
+gerenciador de senhas:
+
+```sh
+grep ^ACCESS_KEY= .env
 ```
 
 O `.env` guarda senhas. Nunca publique nem cole esse arquivo em um chat.
@@ -275,8 +283,9 @@ próprio token quando você entra.
 
 ## 7. Entrar
 
-1. Abra o seu endereço e clique em **Continuar com a Meta**.
-2. Escolha o portfólio empresarial do passo 4.2.
+1. Abra o seu endereço e digite a chave de acesso: o que vem depois de
+   `ACCESS_KEY=` no `.env`. O navegador lembra dela por 30 dias.
+2. Clique em **Continuar com a Meta** e escolha o portfólio empresarial do passo 4.2.
 3. **Confira qual conta do Instagram está marcada.** A Meta pode deixar marcada
    outra conta sua. Deixe só as que o DMChat deve atender.
 4. Se a Meta mostrar **Permitir acesso às mensagens**, ligue.

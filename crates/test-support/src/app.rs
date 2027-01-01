@@ -6,7 +6,7 @@ use axum::{
     http::{Request, StatusCode},
 };
 use chrono::Duration;
-use dmchat_api::{AppState, WebhookConfig, config::Secret};
+use dmchat_api::{AccessKey, AppState, WebhookConfig, config::Secret};
 use dmchat_channel_instagram::signature;
 use dmchat_db::raw_event::{self, RawEvent};
 use dmchat_worker::{Handled, WorkerContext};
@@ -30,6 +30,7 @@ pub struct TestApp {
     pub migrator: PgPool,
     pub clock: FakeClock,
     pub graph: FakeGraph,
+    state: AppState,
     router: Router,
     worker: WorkerContext,
 }
@@ -80,7 +81,7 @@ impl TestApp {
         let pool = dmchat_db::testing::runtime_pool(&migrator).await;
         let clock = FakeClock::new();
         let graph = FakeGraph::new();
-        let router = dmchat_api::router(AppState {
+        let state = AppState {
             pool: pool.clone(),
             clock: Arc::new(clock.clone()),
             graph: Arc::new(graph.clone()),
@@ -95,7 +96,8 @@ impl TestApp {
                 app_secret: Secret::new(APP_SECRET),
                 verify_token: Secret::new(VERIFY_TOKEN),
             }),
-        });
+            access_key: None,
+        };
         let worker = WorkerContext {
             choose_reply: |variants| variants.last(),
             send_burst: dmchat_worker::config::DEFAULT_SEND_BURST,
@@ -117,9 +119,18 @@ impl TestApp {
             migrator,
             clock,
             graph,
-            router,
+            router: dmchat_api::router(state.clone()),
+            state,
             worker,
         }
+    }
+
+    /// Puts the API behind an access key, like a restart with that setting.
+    /// Tests run without one unless they ask for it.
+    pub fn with_access_key(mut self, key: &str) -> Self {
+        self.state.access_key = AccessKey::from_settings(Some(key.into()), None).unwrap();
+        self.router = dmchat_api::router(self.state.clone());
+        self
     }
 
     // ---- HTTP ---------------------------------------------------------

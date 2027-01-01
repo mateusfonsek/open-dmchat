@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { ChevronRight, CircleAlert } from "lucide-react";
+import { AccessKey } from "./AccessKey";
 import { Automations } from "./Automations";
 import type { Account } from "./generated/Account";
+import type { Locked } from "./generated/Locked";
 import { HeldEvents } from "./HeldEvents";
 import { initialLanguage, messages, type Language } from "./i18n";
 import { Logo } from "./Logo";
@@ -20,6 +22,7 @@ export function App() {
 	const [selected, setSelected] = useState(
 		() => localStorage.getItem("account") ?? undefined,
 	);
+	const [locked, setLocked] = useState(false);
 	const [failed, setFailed] = useState(false);
 	const [notice, setNotice] = useState<Notice>();
 	const [authError] = useState(() =>
@@ -40,9 +43,19 @@ export function App() {
 		try {
 			const res = await fetch("/api/accounts");
 			if (!res.ok && res.status !== 401) throw Error();
-			const data: Account[] | null = res.ok ? await res.json() : null;
+			const body: Account[] | Locked | null = await res
+				.json()
+				.catch(() => null);
+			if (res.ok && !Array.isArray(body)) throw Error();
 			if (request === revision.current) {
-				setAccounts(data);
+				// Nothing stays behind the key's screen.
+				if (body && !Array.isArray(body) && body.code === "access_key_required") {
+					setLocked(true);
+					setAccounts(undefined);
+				} else {
+					setLocked(false);
+					setAccounts(Array.isArray(body) ? body : null);
+				}
 				setFailed(false);
 			}
 		} catch {
@@ -91,7 +104,9 @@ export function App() {
 			revision.current++;
 			localStorage.removeItem("account");
 			setSelected(undefined);
-			setAccounts(null);
+			// Asks again: signing out may also have locked the installation.
+			setAccounts(undefined);
+			load();
 		} catch {
 			setNotice({ text: t.failed, bad: true });
 		}
@@ -100,6 +115,19 @@ export function App() {
 	const toast = (
 		<Toast notice={notice} onClose={() => setNotice(undefined)} t={t} />
 	);
+	if (locked)
+		return (
+			<AccessKey
+				language={
+					<LanguageSwitch language={language} onChange={changeLanguage} t={t} />
+				}
+				onOpen={() => {
+					setLocked(false);
+					load();
+				}}
+				t={t}
+			/>
+		);
 	// A failed refresh keeps the screen that is already open.
 	if (accounts === undefined || redirect)
 		return (

@@ -52,6 +52,9 @@ services:
       META_LOGIN_CONFIG_ID: ${META_LOGIN_CONFIG_ID:?required}
       TOKEN_ENCRYPTION_KEY: ${TOKEN_ENCRYPTION_KEY:?required}
       WEBHOOK_VERIFY_TOKEN: ${WEBHOOK_VERIFY_TOKEN:?required}
+      # Without a key, Compose stops here, before it touches any container.
+      ACCESS_KEY: ${ACCESS_KEY:?DMChat asks for this key before anything else. See docs/self-hosting.md#access-key}
+      ACCESS_KEY_REQUIRED: ${ACCESS_KEY_REQUIRED:-true}
 
   worker:
     image: *app
