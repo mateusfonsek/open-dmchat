@@ -21,6 +21,8 @@ use uuid::Uuid;
 const SESSION: Duration = Duration::days(30);
 /// A session is renewed on use, at most this often.
 const RENEWAL: Duration = Duration::days(1);
+/// How long a session lasts in any case, counted from the sign-in.
+const SESSION_LIMIT: Duration = Duration::days(90);
 const STATE: Duration = Duration::minutes(10);
 
 pub fn routes(app: &AppState) -> Router<AppState> {
@@ -260,11 +262,18 @@ async fn accounts(State(app): State<AppState>, headers: HeaderMap) -> Result<Res
     if let Some(id) = cookie(&headers, "session") {
         let now = app.clock.now();
         let expires = now + SESSION;
-        if session::renew(&app.pool, id, now, expires - RENEWAL, expires)
-            .await
-            .map_err(db_error)?
+        if let Some(end) = session::renew(
+            &app.pool,
+            id,
+            now,
+            expires - RENEWAL,
+            expires,
+            SESSION_LIMIT,
+        )
+        .await
+        .map_err(db_error)?
         {
-            set_cookie(&app, &mut res, "session", id, SESSION);
+            set_cookie(&app, &mut res, "session", id, end - now);
         }
     }
     Ok(res)

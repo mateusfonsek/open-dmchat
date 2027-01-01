@@ -1,6 +1,6 @@
 //! System operations over a sign-in's complete grant.
 use crate::account::identity_transaction;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Duration, Utc};
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
@@ -75,11 +75,12 @@ pub async fn sign_in(
         .execute(&mut *tx)
         .await?;
     let session = Uuid::new_v4();
-    sqlx::query("INSERT INTO session (id_hash,account_ids,expires_at,business_connection_id) VALUES (sha256($1),$2,$3,$4)")
+    sqlx::query("INSERT INTO session (id_hash,account_ids,expires_at,business_connection_id,created_at) VALUES (sha256($1),$2,$3,$4,$5)")
         .bind(session.to_string().as_bytes())
         .bind(ids)
         .bind(expires)
         .bind(connection)
+        .bind(now)
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
@@ -109,26 +110,30 @@ pub async fn grants(
     Ok(ids)
 }
 
-/// Moves a valid session's end to `expires`, if it now ends before `due`.
-/// Returns whether it moved. An expired session is never brought back.
+/// Moves a valid session's end to `expires`, if it now ends before `due`, but
+/// never past `limit` from the sign-in. Returns the new end if it moved. An
+/// expired session is never brought back.
 pub async fn renew(
     pool: &PgPool,
     id: Uuid,
     now: DateTime<Utc>,
     due: DateTime<Utc>,
     expires: DateTime<Utc>,
-) -> sqlx::Result<bool> {
-    let renewed = sqlx::query(
-        "UPDATE session SET expires_at = $4
-          WHERE id_hash = sha256($1) AND expires_at > $2 AND expires_at < $3",
+    limit: Duration,
+) -> sqlx::Result<Option<DateTime<Utc>>> {
+    sqlx::query_scalar(
+        "UPDATE session SET expires_at = least($4, created_at + make_interval(secs => $5))
+          WHERE id_hash = sha256($1) AND expires_at > $2 AND expires_at < $3
+            AND expires_at < created_at + make_interval(secs => $5)
+         RETURNING expires_at",
     )
     .bind(id.to_string().as_bytes())
     .bind(now)
     .bind(due)
     .bind(expires)
-    .execute(pool)
-    .await?;
-    Ok(renewed.rows_affected() == 1)
+    .bind(limit.num_seconds() as f64)
+    .fetch_optional(pool)
+    .await
 }
 
 pub async fn sign_out(pool: &PgPool, id: Uuid) -> sqlx::Result<()> {

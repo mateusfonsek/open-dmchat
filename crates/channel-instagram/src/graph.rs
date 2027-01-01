@@ -120,11 +120,14 @@ impl GraphUsage {
 }
 
 /// A failed Graph API call.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[derive(Clone, PartialEq, Eq, thiserror::Error)]
 pub enum GraphError {
     /// Meta answered with its error envelope
     /// (`{"error":{"message","type","code","error_subcode"}}`).
-    #[error("graph error {code} (subcode {subcode:?}, http {http_status}): {message}")]
+    ///
+    /// Neither `Display` nor `Debug` includes `message`: Meta may name people or
+    /// echo values in it, and errors end up in logs and in stored job errors.
+    #[error("graph error {code} (subcode {subcode:?}, http {http_status})")]
     Api {
         http_status: u16,
         code: i64,
@@ -139,6 +142,12 @@ pub enum GraphError {
     /// The message never contains the URL, query or token.
     #[error("graph transport error: {0}")]
     Transport(String),
+}
+
+impl std::fmt::Debug for GraphError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "GraphError({self})")
+    }
 }
 
 /// The seam between DMChat and Meta's Graph API.
@@ -265,6 +274,23 @@ mod tests {
         assert!(!debug.contains(SENTINEL), "{debug}");
         assert!(debug.contains("/1000/messages"));
         assert!(debug.contains("appsecret_proof"));
+    }
+
+    #[test]
+    fn errors_name_the_codes_but_never_repeat_the_text() {
+        let error = GraphError::Api {
+            http_status: 400,
+            code: 100,
+            subcode: Some(33),
+            message: SENTINEL.into(),
+            usage: GraphUsage::default(),
+        };
+        for text in [error.to_string(), format!("{error:?}")] {
+            assert!(!text.contains(SENTINEL), "{text}");
+            for part in ["100", "33", "400"] {
+                assert!(text.contains(part), "{text}");
+            }
+        }
     }
 
     #[tokio::test]
